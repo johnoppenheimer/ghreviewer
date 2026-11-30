@@ -109,7 +109,7 @@ export const HELP: [string, string][] = [
   ["W", "open PR worktree with… (all open_with entries)"],
   ["[ / ]", "previous / next PR tab (the PR, Jira, review bots, then each prompt)"],
   ["{ / }", "previous / next file of the prompt tab (window 1920px+), or ticket of the Jira tab"],
-  ["v", "view the prompt tab's file almost full window"],
+  ["v", "view the prompt tab's file almost full window (the first one below 1920px)"],
   ["r", "run or re-run the tab's prompt (creates the worktree first)"],
   ["c", "continue the tab's agent session in a terminal"],
   ["f", "send the picked findings to the [fix] agent"],

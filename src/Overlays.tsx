@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { type Config, type PrDetail, type Rule, api } from "./api";
 import { HELP } from "./keys";
 import { step } from "./model";
@@ -151,6 +151,13 @@ export function Approve({ pr, onClose }: { pr: PrDetail; onClose: () => void }) 
 
 /** A run file at almost the window's size. */
 export function FileModal({ path, onClose }: { path: string; onClose: () => void }) {
+  useEffect(() => {
+    // A page with the keyboard focus keeps Esc from the app, so the runfile script posts it.
+    // No source check: any page posting it can only close this modal.
+    const onMessage = (e: MessageEvent) => e.data?.ghreviewerEscape === true && onClose();
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [onClose]);
   return (
     <div
       className="overlay file-overlay"
@@ -163,7 +170,9 @@ export function FileModal({ path, onClose }: { path: string; onClose: () => void
             close (esc)
           </button>
         </div>
-        <FileView path={path} fill />
+        <div className="file-body">
+          <FileView path={path} />
+        </div>
       </div>
     </div>
   );
@@ -212,7 +221,9 @@ export function Settings({ config, onClose }: { config: Config; onClose: () => v
   const [error, setError] = useState<string | null>(null);
   // A system-following theme is the "" option, so saving other settings keeps it.
   const sys = typeof config.theme === "object" ? config.theme : null;
-  const themes = [...new Set([...Object.keys(config.themes), ...(sys ? [] : [config.theme as string])])];
+  const themes = [
+    ...new Set([...Object.keys(config.themes), ...(sys ? [] : [config.theme as string])]),
+  ];
 
   const setRule = (i: number, patch: Partial<Rule>) =>
     setRules(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));

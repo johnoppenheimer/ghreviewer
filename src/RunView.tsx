@@ -74,8 +74,8 @@ const runFileSrc = (path: string) =>
 
 const fileName = (path: string) => path.split("/").pop();
 
-/** A run file's page or image; `fill` sizes a page to its box instead of to its content. */
-export function FileView({ path, fill }: { path: string; fill?: boolean }) {
+/** A run file's page (as tall as its content) or image. */
+export function FileView({ path }: { path: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number>();
   useEffect(() => {
@@ -95,7 +95,7 @@ export function FileView({ path, fill }: { path: string; fill?: boolean }) {
     <iframe
       ref={frame}
       src={runFileSrc(path)}
-      style={height && !fill ? { height } : undefined}
+      style={height ? { height } : undefined}
       loading="lazy"
       sandbox="allow-scripts"
       title={path}

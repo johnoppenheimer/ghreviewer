@@ -228,8 +228,10 @@ async fn approve_pr(st: St<'_>, id: String, head_oid: String, body: String) -> R
 /// `min-height: 100vh` and grow along with the iframe forever.
 /// Skips a height that grew exactly as much as the iframe: a `100vh` child follows our own resize.
 /// It also hides the vertical scrollbar: `min-height: 100vh` plus padding overflows any height.
+/// And it posts Esc, which a focused page keeps from the app, so the file modal can close.
 const FIT_SCRIPT: &str = r#"<script>(() => {
   document.documentElement.style.overflowY = "hidden";
+  addEventListener("keydown", (e) => e.key === "Escape" && parent.postMessage({ ghreviewerEscape: true }, "*"));
   const b = document.body;
   let extra;
   const post = () => {

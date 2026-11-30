@@ -283,17 +283,24 @@ a:hover {
   display: flex;
   justify-content: space-between;
 }
-.file-panel iframe {
+/* Scrolls the page, which takes its content's height (its own scrollbar is hidden). */
+.file-body {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.file-panel iframe {
+  display: block;
   width: 100%;
+  /* Until the page posts its height. */
+  height: 100%;
   border: none;
   background: #fff;
 }
 .file-panel img {
-  min-height: 0;
+  display: block;
   max-width: 100%;
-  object-fit: contain;
-  margin: auto;
+  margin: 0 auto;
 }
 .run-file-tabs,
 .run-file-keys {

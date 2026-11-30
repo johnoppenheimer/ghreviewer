@@ -31,15 +31,7 @@ import {
   step,
   useThemeName,
 } from "./model";
-import {
-  Approve,
-  type Command,
-  ErrorDetail,
-  FileModal,
-  Help,
-  Palette,
-  Settings,
-} from "./Overlays";
+import { Approve, type Command, ErrorDetail, FileModal, Help, Palette, Settings } from "./Overlays";
 import { IconLabel } from "./icons";
 import { PrView } from "./PrView";
 import { BotView, PixelSpinner, RunView, TabLabel, isStale } from "./RunView";
@@ -858,7 +850,7 @@ export default function App() {
         <Settings config={config} onClose={() => setOverlay(null)} />
       )}
       {overlay === "file" && <FileModal path={fullFile} onClose={() => setOverlay(null)} />}
-      {overlay === "error" &&<ErrorDetail text={shownError} onClose={() => setOverlay(null)} />}
+      {overlay === "error" && <ErrorDetail text={shownError} onClose={() => setOverlay(null)} />}
       {overlay === "approve" && toApprove && (
         <Approve pr={toApprove} onClose={() => setOverlay(null)} />
       )}
