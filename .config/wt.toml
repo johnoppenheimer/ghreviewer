@@ -1,0 +1,13 @@
+# Worktrunk project config: https://worktrunk.dev/config/
+
+# Blocking, in order, when `wt switch --create` makes a worktree.
+[pre-start]
+# mise trusts config files by path, so each new worktree needs its own trust.
+trust = "mise trust --quiet"
+deps = "bun install"
+
+# Background: reflink gitignored files (src-tauri/target for a warm cargo cache, mise.local.toml)
+# from the main worktree. Tens of GB, so it can take minutes; log: `wt config state logs`.
+[post-start]
+copy = "wt step copy-ignored"
+
