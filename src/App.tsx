@@ -28,6 +28,7 @@ import {
   sidebarItems,
   stackRows,
   step,
+  useThemeName,
 } from "./model";
 import { Approve, type Command, ErrorDetail, Help, Palette, Settings } from "./Overlays";
 import { IconLabel } from "./icons";
@@ -229,14 +230,15 @@ export default function App() {
     return () => unlisten.forEach((p) => p.then((f) => f()));
   }, [qc]);
 
+  const themeName = useThemeName(config?.theme);
   useEffect(() => {
-    if (!config) return;
+    if (!config || !themeName) return;
     const style = document.documentElement.style;
     for (const theme of Object.values(config.themes))
       for (const k of Object.keys(theme)) style.removeProperty(`--${k}`);
-    for (const [k, v] of Object.entries(config.themes[config.theme] ?? {}))
+    for (const [k, v] of Object.entries(config.themes[themeName] ?? {}))
       style.setProperty(`--${k}`, v);
-  }, [config]);
+  }, [config, themeName]);
 
   const ruleNames = useMemo(() => config?.rules.map((r) => r.name) ?? [], [config]);
   // A renamed or removed rule falls back to all.

@@ -1,4 +1,5 @@
-import type { Finding, Next, PrDetail, PrSummary, Run, TicketRef } from "./api";
+import { useSyncExternalStore } from "react";
+import type { Config, Finding, Next, PrDetail, PrSummary, Run, TicketRef } from "./api";
 
 // Inbox ranking, stacks, filtering, sidebarItems, inScope, canApprove, pickedByDefault and botReviews have a Rust twin
 // for the TUI (src-tauri/core/src/inbox.rs): change both, with their tests.
@@ -397,4 +398,15 @@ export function tailPatch(path: string, hunk: string, n: number): string {
   const oldStart = +m[1] + count(skip, old);
   const newStart = +m[2] + count(skip, neu);
   return `${files}@@ -${oldStart},${count(keep, old)} +${newStart},${count(keep, neu)} @@${m[3]}\n${keep.join("\n")}\n`;
+}
+
+const darkQuery = () => matchMedia("(prefers-color-scheme: dark)");
+/** The name under `themes` in use: `theme`, or its dark or light one as the system switches. */
+export function useThemeName(theme: Config["theme"] | undefined): string | undefined {
+  const dark = useSyncExternalStore((f) => {
+    const q = darkQuery();
+    q.addEventListener("change", f);
+    return () => q.removeEventListener("change", f);
+  }, () => darkQuery().matches);
+  return typeof theme === "object" ? (dark ? theme.dark : theme.light) : theme;
 }

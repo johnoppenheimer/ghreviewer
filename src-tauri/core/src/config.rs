@@ -10,6 +10,8 @@ pub const STARTER: &str = r##"# ghreviewer config. Edit by hand or from the app 
 
 poll_interval_secs = 300
 theme = "dark"
+# Or follow the system's light/dark appearance (the app; the terminal one uses `dark`):
+# theme = { dark = "dark", light = "light" }
 
 # Ranks the inbox by what needs you (re-requested, feedback on yours, commits since your review,
 # failing, new, ready to merge), with the rest under a "can wait" line. To see PRs you already
@@ -134,7 +136,7 @@ font_size = "12px"
 #[serde(default)]
 pub struct Config {
     pub poll_interval_secs: u64,
-    pub theme: String,
+    pub theme: Theme,
     pub smart_inbox: bool,
     pub clone_roots: Vec<String>,
     pub rules: Vec<Rule>,
@@ -146,6 +148,25 @@ pub struct Config {
     pub fix: Option<Fix>,
     pub jira: Jira,
     pub themes: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// `theme = "name"`, or `theme = { dark = "name", light = "name" }` to follow the system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Theme {
+    Fixed(String),
+    System { dark: String, light: String },
+}
+
+impl Theme {
+    /// The name under `[themes]` to use while the system is `dark` or not.
+    pub fn name(&self, dark: bool) -> &str {
+        match self {
+            Theme::Fixed(n) => n,
+            Theme::System { dark: d, .. } if dark => d,
+            Theme::System { light, .. } => light,
+        }
+    }
 }
 
 /// Optional Jira Cloud link: tickets named in PR titles as `[TI-123]` get a tab in the PR pane.
@@ -222,7 +243,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             poll_interval_secs: 300,
-            theme: "dark".into(),
+            theme: Theme::Fixed("dark".into()),
             smart_inbox: false,
             clone_roots: vec!["~/Documents/dev".into()],
             open_with: vec![Opener {
@@ -280,7 +301,7 @@ pub struct RepoFlags {
 #[derive(Debug, Deserialize)]
 pub struct Settings {
     pub poll_interval_secs: u64,
-    pub theme: String,
+    pub theme: Theme,
     #[serde(default)]
     pub smart_inbox: bool,
     pub rules: Vec<Rule>,
@@ -336,7 +357,17 @@ fn strings(items: &[String]) -> Array {
 pub fn apply_settings(text: &str, s: &Settings) -> Result<String> {
     let mut doc: DocumentMut = text.parse()?;
     doc["poll_interval_secs"] = value(s.poll_interval_secs as i64);
-    doc["theme"] = value(&s.theme);
+    match &s.theme {
+        Theme::Fixed(n) => doc["theme"] = value(n),
+        Theme::System { dark, light } => {
+            // Into the user's `[theme]` or inline table, whichever they wrote.
+            if !doc["theme"].is_table_like() {
+                doc["theme"] = value(toml_edit::InlineTable::new());
+            }
+            doc["theme"]["dark"] = value(dark);
+            doc["theme"]["light"] = value(light);
+        }
+    }
     doc["smart_inbox"] = value(s.smart_inbox);
 
     let rules = doc
@@ -452,6 +483,7 @@ mod tests {
             toml::from_str("name = \"x\"\nharness = \"claude\"\nrun_on = \"changes\"").unwrap();
         assert_eq!(p.run_on, Some(RunOn::Changes));
         assert_eq!(uncomment("# terminal", 1).terminal.len(), 7);
+        assert_eq!(uncomment("# theme", 1).theme.name(false), "light");
         let fix = uncomment("# [fix]", 4).fix.unwrap();
         assert!(fix.prompt.contains("{findings}") && fix.args.len() == 4);
         assert!(!c.jira.enabled());
@@ -466,10 +498,10 @@ mod tests {
         assert!(load(&p).unwrap().is_none());
         ensure(&p).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), STARTER);
-        assert_eq!(load(&p).unwrap().unwrap().theme, "dark");
+        assert_eq!(load(&p).unwrap().unwrap().theme.name(false), "dark");
         write(&p, "theme = \"light\"").unwrap();
         ensure(&p).unwrap();
-        assert_eq!(load(&p).unwrap().unwrap().theme, "light");
+        assert_eq!(load(&p).unwrap().unwrap().theme.name(true), "light");
         write(&p, "  \n").unwrap();
         assert!(load(&p).unwrap().is_none());
         assert!(!p.with_extension("toml.tmp").exists());
@@ -480,7 +512,7 @@ mod tests {
     fn settings_keep_comments() {
         let s = Settings {
             poll_interval_secs: 60,
-            theme: "light".into(),
+            theme: Theme::Fixed("light".into()),
             smart_inbox: true,
             rules: vec![Rule {
                 name: "team".into(),
@@ -504,9 +536,25 @@ mod tests {
         assert_eq!(c.filters, s.filters);
         assert!(!out.contains("\n[jira]"));
 
+        // A system theme round-trips, in the table form the user wrote it in.
+        let sys = Theme::System {
+            dark: "night".into(),
+            light: "day".into(),
+        };
+        let mut s = s;
+        s.theme = sys.clone();
+        let out = apply_settings("[theme] # mine\ndark = \"a\"\nlight = \"b\"\n", &s).unwrap();
+        assert!(out.contains("# mine"));
+        let c: Config = toml::from_str(&out).unwrap();
+        assert_eq!((c.theme.name(true), c.theme.name(false)), ("night", "day"));
+        let c: Config = toml::from_str(&apply_settings(STARTER, &s).unwrap()).unwrap();
+        assert_eq!(c.theme, sys);
+        s.theme = Theme::Fixed("light".into());
+        let c: Config = toml::from_str(&apply_settings(&out, &s).unwrap()).unwrap();
+        assert_eq!(c.theme.name(true), "light");
+
         // Jira: an empty token keeps the one in the file.
         let file = "[jira] # mine\ntoken = \"old\"\ntoken_env = \"X\"\n";
-        let mut s = s;
         s.jira = Jira {
             url: "https://acme.atlassian.net".into(),
             email: "me@acme.com".into(),
@@ -529,7 +577,7 @@ mod tests {
     fn settings_on_empty_file() {
         let s = Settings {
             poll_interval_secs: 120,
-            theme: "dark".into(),
+            theme: Theme::Fixed("dark".into()),
             smart_inbox: false,
             rules: vec![
                 Rule {

@@ -190,7 +190,9 @@ export function Settings({ config, onClose }: { config: Config; onClose: () => v
   const [jira, setJira] = useState({ ...config.jira, token: "" });
   const [prefixes, setPrefixes] = useState(config.jira.prefixes.join(", "));
   const [error, setError] = useState<string | null>(null);
-  const themes = [...new Set([...Object.keys(config.themes), config.theme])];
+  // A system-following theme is the "" option, so saving other settings keeps it.
+  const sys = typeof config.theme === "object" ? config.theme : null;
+  const themes = [...new Set([...Object.keys(config.themes), ...(sys ? [] : [config.theme as string])])];
 
   const setRule = (i: number, patch: Partial<Rule>) =>
     setRules(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -304,10 +306,11 @@ export function Settings({ config, onClose }: { config: Config; onClose: () => v
 
           <span className="dim">theme</span>
           <select
-            value={theme}
-            onChange={(e) => setTheme(e.target.value)}
+            value={typeof theme === "string" ? theme : ""}
+            onChange={(e) => setTheme(e.target.value || sys || "")}
             style={{ justifySelf: "start" }}
           >
+            {sys && <option value="">{`system (${sys.dark} / ${sys.light})`}</option>}
             {themes.map((t) => (
               <option key={t}>{t}</option>
             ))}

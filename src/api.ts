@@ -78,7 +78,8 @@ export type Filters = {
 };
 export type Config = {
   poll_interval_secs: number;
-  theme: string;
+  /** A name under `themes`, or one per system appearance. */
+  theme: string | { dark: string; light: string };
   /** Adds the "Next" view above All. */
   smart_inbox: boolean;
   clone_roots: string[];

@@ -150,7 +150,7 @@ Everything lives in `~/.config/ghreviewer/config.toml`. The app reloads it as so
 
 ```toml
 poll_interval_secs = 300 # minimum 30
-theme = "dark" # a name under [themes]
+theme = "dark" # a name under [themes], or { dark = "dark", light = "light" } to follow the system
 smart_inbox = false # the "Next" view
 clone_roots = ["~/Documents/dev"] # folders holding your clones
 ```
@@ -264,7 +264,7 @@ Create the token at <https://id.atlassian.com/manage-profile/security/api-tokens
 
 ### Themes
 
-`dark` and `light` come with the starter config. Add your own under `[themes.<name>]` with the same keys: `bg`, `bg_alt`, `fg`, `dim`, `border`, `sel`, `accent`, `unread`, `ok`, `fail`, `warn`, `font` and `font_size`. Then pick it with `theme =` or from the command palette.
+`dark` and `light` come with the starter config. Add your own under `[themes.<name>]` with the same keys: `bg`, `bg_alt`, `fg`, `dim`, `border`, `sel`, `accent`, `unread`, `ok`, `fail`, `warn`, `font` and `font_size`. Then pick it with `theme =` or from the command palette. To follow the system's light/dark appearance, give one theme for each: `theme = { dark = "dark", light = "light" }` (or a `[theme]` table with those keys). `ghr` uses the `dark` one.
 
 ## Data and privacy
 

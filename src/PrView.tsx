@@ -20,7 +20,15 @@ import {
   type TimelineItem,
   list,
 } from "./api";
-import { REVIEW_LABEL, checkGlyph, ghImageSrc, recent, relTime, tailPatch } from "./model";
+import {
+  REVIEW_LABEL,
+  checkGlyph,
+  ghImageSrc,
+  recent,
+  relTime,
+  tailPatch,
+  useThemeName,
+} from "./model";
 
 // Global hook, so it also covers the run markdown: off-screen images aren't fetched or decoded,
 // and repo images load with the token (the webview has no GitHub session for private repos).
@@ -189,7 +197,7 @@ function Entry({ it, now }: { it: TimelineItem; now: number }) {
 const PatchDiff = lazy(() => import("@pierre/diffs/react").then((m) => ({ default: m.PatchDiff })));
 
 function Hunk({ path, text }: { path: string; text: string }) {
-  const theme = useQuery({ queryKey: ["config"], queryFn: api.config }).data?.theme;
+  const theme = useThemeName(useQuery({ queryKey: ["config"], queryFn: api.config }).data?.theme);
   const patch = useMemo(() => tailPatch(path, text, 8), [path, text]);
   return (
     <Suspense fallback={null}>

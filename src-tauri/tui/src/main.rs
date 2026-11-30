@@ -347,7 +347,9 @@ impl App {
             self.rule.clear(); // a renamed or removed rule falls back to all
         }
         let truecolor = std::env::var("COLORTERM").is_ok_and(|c| c == "truecolor" || c == "24bit");
-        self.theme = theme(cfg.themes.get(&cfg.theme), truecolor);
+        // shortcut: a system-following theme always uses its dark one here, as these defaults are
+        // for dark terminals; read the terminal's background (OSC 11) if light ones need it.
+        self.theme = theme(cfg.themes.get(cfg.theme.name(true)), truecolor);
         self.status = self.st.status.lock().unwrap().clone();
         match backend::list_inbox(&self.st) {
             Ok(inbox) => self.inbox = inbox,
