@@ -122,7 +122,7 @@ function RunFile(props: {
         </button>{" "}
         <span className="dim">{path}</span>
       </div>
-      <div className="run-file-body">
+      <div className="run-file-body" data-path={path}>
         <FileView path={path} />
         <button className="expand-btn" title="Expand (v)" aria-label="Expand" onClick={onExpand}>
           ⤢

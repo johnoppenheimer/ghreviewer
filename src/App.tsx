@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   type PrDetail,
   type PrSummary,
@@ -448,8 +449,19 @@ export default function App() {
     else if (files.length) setTabFile(next(files, shownFile!));
   };
   const expandFile = (path: string) => {
-    setFullFile(path);
-    setOverlay("file");
+    const open = () => {
+      setFullFile(path);
+      setOverlay("file");
+    };
+    // A view transition morphs the tab's preview (if on screen) into the modal panel, both named run-file.
+    const src = document.querySelector<HTMLElement>(`.run-file-body[data-path="${CSS.escape(path)}"]`);
+    if (!src || !document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return open();
+    src.style.viewTransitionName = "run-file";
+    document.startViewTransition(() => {
+      src.style.viewTransitionName = "";
+      flushSync(open);
+    });
   };
 
   // Findings of the tab's run or bot: which are picked (until relaunch) and the keyboard cursor.

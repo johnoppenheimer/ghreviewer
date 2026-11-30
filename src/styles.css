@@ -834,3 +834,6 @@ details[open] > summary::before {
   color: var(--fail);
   white-space: pre-wrap;
 }
+/* The tab's preview morphs into it (App expandFile). */
+.panel.file-panel { view-transition-name: run-file; }
+::view-transition-group(run-file) { animation-duration: 400ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
