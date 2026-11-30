@@ -31,7 +31,15 @@ import {
   step,
   useThemeName,
 } from "./model";
-import { Approve, type Command, ErrorDetail, Help, Palette, Settings } from "./Overlays";
+import {
+  Approve,
+  type Command,
+  ErrorDetail,
+  FileModal,
+  Help,
+  Palette,
+  Settings,
+} from "./Overlays";
 import { IconLabel } from "./icons";
 import { PrView } from "./PrView";
 import { BotView, PixelSpinner, RunView, TabLabel, isStale } from "./RunView";
@@ -182,8 +190,10 @@ export default function App() {
   const [ruleName, setRuleName] = usePersisted("rule", "");
   const [filterOpen, setFilterOpen] = useState<number | null>(null);
   const [overlay, setOverlay] = useState<
-    null | "help" | "palette" | "settings" | "approve" | "error"
+    null | "help" | "palette" | "settings" | "approve" | "error" | "file"
   >(null);
+  // The run file the file overlay shows.
+  const [fullFile, setFullFile] = useState("");
   // The error the overlay opened on: the next sync can clear or replace it.
   const [shownError, setShownError] = useState("");
   // The PR the approve overlay opened on: a sync can change the selection while you type.
@@ -445,6 +455,10 @@ export default function App() {
     if (onJira) setTicketKey(next(tickets, ticket).key);
     else if (files.length) setTabFile(next(files, shownFile!));
   };
+  const expandFile = (path: string) => {
+    setFullFile(path);
+    setOverlay("file");
+  };
 
   // Findings of the tab's run or bot: which are picked (until relaunch) and the keyboard cursor.
   const review = tabBot
@@ -528,6 +542,7 @@ export default function App() {
         onFile={setTabFile}
         onRun={tabPrompt.name === FIX ? undefined : () => runPrompt(tabPrompt.name)}
         onOpenFile={(path) => fire(api.openPath(selected.id, path))}
+        onExpandFile={expandFile}
       />
     ));
 
@@ -597,6 +612,8 @@ export default function App() {
         return switchFile(-1);
       case "nextFile":
         return switchFile(1);
+      case "viewFile":
+        return shownFile && expandFile(shownFile);
       case "runPrompt":
         return tabPrompt && runPrompt(tabPrompt.name);
       case "continueRun":
@@ -840,7 +857,8 @@ export default function App() {
       {overlay === "settings" && config && (
         <Settings config={config} onClose={() => setOverlay(null)} />
       )}
-      {overlay === "error" && <ErrorDetail text={shownError} onClose={() => setOverlay(null)} />}
+      {overlay === "file" && <FileModal path={fullFile} onClose={() => setOverlay(null)} />}
+      {overlay === "error" &&<ErrorDetail text={shownError} onClose={() => setOverlay(null)} />}
       {overlay === "approve" && toApprove && (
         <Approve pr={toApprove} onClose={() => setOverlay(null)} />
       )}

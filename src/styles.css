@@ -253,6 +253,48 @@ a:hover {
   max-width: 100%;
   border: 1px solid var(--border);
 }
+.run-file-body {
+  position: relative;
+}
+.expand-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  opacity: 0;
+}
+.run-file-body:hover .expand-btn,
+.expand-btn:focus-visible {
+  opacity: 1;
+}
+.overlay.file-overlay {
+  padding-top: 0;
+  align-items: center;
+}
+/* Two classes: beats .panel, which comes later in the file. */
+.panel.file-panel {
+  width: calc(100vw - 100px);
+  height: calc(100vh - 100px);
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.file-head {
+  display: flex;
+  justify-content: space-between;
+}
+.file-panel iframe {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: #fff;
+}
+.file-panel img {
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
+  margin: auto;
+}
 .run-file-tabs,
 .run-file-keys {
   display: none;

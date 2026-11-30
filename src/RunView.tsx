@@ -74,8 +74,8 @@ const runFileSrc = (path: string) =>
 
 const fileName = (path: string) => path.split("/").pop();
 
-function RunFile(props: { path: string; inactive: boolean; onOpen: () => void }) {
-  const { path, inactive, onOpen } = props;
+/** A run file's page or image; `fill` sizes a page to its box instead of to its content. */
+export function FileView({ path, fill }: { path: string; fill?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number>();
   useEffect(() => {
@@ -87,6 +87,33 @@ function RunFile(props: { path: string; inactive: boolean; onOpen: () => void })
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
+  return IMAGE.test(path) ? (
+    <img src={convertFileSrc(path)} alt="" loading="lazy" />
+  ) : (
+    // Agent-written HTML: scripts run (diagrams often need them) but stay in an opaque origin.
+    // Keys go to the iframe while it has focus, so give it back on leaving it.
+    <iframe
+      ref={frame}
+      src={runFileSrc(path)}
+      style={height && !fill ? { height } : undefined}
+      loading="lazy"
+      sandbox="allow-scripts"
+      title={path}
+      onMouseLeave={(e) => {
+        e.currentTarget.blur();
+        window.focus();
+      }}
+    />
+  );
+}
+
+function RunFile(props: {
+  path: string;
+  inactive: boolean;
+  onOpen: () => void;
+  onExpand: () => void;
+}) {
+  const { path, inactive, onOpen, onExpand } = props;
   return (
     <div className={`run-file${inactive ? " inactive" : ""}`}>
       <div className="item-head">
@@ -95,24 +122,12 @@ function RunFile(props: { path: string; inactive: boolean; onOpen: () => void })
         </button>{" "}
         <span className="dim">{path}</span>
       </div>
-      {IMAGE.test(path) ? (
-        <img src={convertFileSrc(path)} alt="" loading="lazy" />
-      ) : (
-        // Agent-written HTML: scripts run (diagrams often need them) but stay in an opaque origin.
-        // Keys go to the iframe while it has focus, so give it back on leaving it.
-        <iframe
-          ref={frame}
-          src={runFileSrc(path)}
-          style={height ? { height } : undefined}
-          loading="lazy"
-          sandbox="allow-scripts"
-          title={path}
-          onMouseLeave={(e) => {
-            e.currentTarget.blur();
-            window.focus();
-          }}
-        />
-      )}
+      <div className="run-file-body">
+        <FileView path={path} />
+        <button className="expand-btn" title="Expand (v)" aria-label="Expand" onClick={onExpand}>
+          ⤢
+        </button>
+      </div>
     </div>
   );
 }
@@ -294,9 +309,9 @@ export function RunView(props: {
   /** Unset for the fix tab: it runs from picked findings. */
   onRun?: () => void;
   onOpenFile: (path: string) => void;
+  onExpandFile: (path: string) => void;
 }) {
-  const { prompt, run, stale, hasWorktree, now, picker, shownFile, onFile, onRun, onOpenFile } =
-    props;
+  const { prompt, run, stale, hasWorktree, now, picker, shownFile, onFile, onRun } = props;
   const running = run?.status === "running";
   const files = run?.files ?? [];
   return (
@@ -338,7 +353,13 @@ export function RunView(props: {
               ))}
             </div>
             {files.map((f) => (
-              <RunFile key={f} path={f} inactive={f !== shownFile} onOpen={() => onOpenFile(f)} />
+              <RunFile
+                key={f}
+                path={f}
+                inactive={f !== shownFile}
+                onOpen={() => props.onOpenFile(f)}
+                onExpand={() => props.onExpandFile(f)}
+              />
             ))}
           </div>
         )}

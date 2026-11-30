@@ -2,7 +2,7 @@ import { type ReactNode, useState } from "react";
 import { type Config, type PrDetail, type Rule, api } from "./api";
 import { HELP } from "./keys";
 import { step } from "./model";
-import { PixelSpinner } from "./RunView";
+import { FileView, PixelSpinner } from "./RunView";
 
 function Overlay({
   title,
@@ -146,6 +146,26 @@ export function Approve({ pr, onClose }: { pr: PrDetail; onClose: () => void }) 
         </div>
       </div>
     </Overlay>
+  );
+}
+
+/** A run file at almost the window's size. */
+export function FileModal({ path, onClose }: { path: string; onClose: () => void }) {
+  return (
+    <div
+      className="overlay file-overlay"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="panel file-panel">
+        <div className="panel-head file-head">
+          <span>{path.split("/").pop()}</span>
+          <button className="head-btn" onClick={onClose}>
+            close (esc)
+          </button>
+        </div>
+        <FileView path={path} fill />
+      </div>
+    </div>
   );
 }
 
