@@ -19,6 +19,7 @@ import {
   byNext,
   canApprove,
   inScope,
+  isDark,
   matchesFilter,
   pickedByDefault,
   relTime,
@@ -716,7 +717,18 @@ export default function App() {
     },
     ...Object.keys(config?.themes ?? {}).map((theme) => ({
       label: `theme ${theme}`,
-      run: () => config && fire(api.saveSettings({ ...config, theme })),
+      // With a system pair, only the half in use changes, so it keeps following the system.
+      run: () =>
+        config &&
+        fire(
+          api.saveSettings({
+            ...config,
+            theme:
+              typeof config.theme === "object"
+                ? { ...config.theme, [isDark() ? "dark" : "light"]: theme }
+                : theme,
+          }),
+        ),
     })),
     { label: "help", run: () => setOverlay("help") },
   ];

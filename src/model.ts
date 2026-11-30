@@ -400,13 +400,17 @@ export function tailPatch(path: string, hunk: string, n: number): string {
   return `${files}@@ -${oldStart},${count(keep, old)} +${newStart},${count(keep, neu)} @@${m[3]}\n${keep.join("\n")}\n`;
 }
 
+// Called lazily: the tests import this module in Node, which has no matchMedia.
 const darkQuery = () => matchMedia("(prefers-color-scheme: dark)");
+export const isDark = () => darkQuery().matches;
+// Module-level, so React doesn't resubscribe on every render.
+const onScheme = (f: () => void) => {
+  const q = darkQuery();
+  q.addEventListener("change", f);
+  return () => q.removeEventListener("change", f);
+};
 /** The name under `themes` in use: `theme`, or its dark or light one as the system switches. */
 export function useThemeName(theme: Config["theme"] | undefined): string | undefined {
-  const dark = useSyncExternalStore((f) => {
-    const q = darkQuery();
-    q.addEventListener("change", f);
-    return () => q.removeEventListener("change", f);
-  }, () => darkQuery().matches);
+  const dark = useSyncExternalStore(onScheme, isDark);
   return typeof theme === "object" ? (dark ? theme.dark : theme.light) : theme;
 }
