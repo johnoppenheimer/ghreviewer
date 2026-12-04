@@ -160,8 +160,14 @@ function StackLines({ g }: { g: Graph }) {
   );
 }
 
-/** An epic block's header: key (opens it in Jira), summary, progress bar, PR count. */
-function EpicHead({ epic, count }: { epic: Epic | null; count: number }) {
+/** An epic block's header: key, summary, progress bar, PR count. Selectable, to show the epic. */
+function EpicHead(props: {
+  epic: Epic | null;
+  count: number;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { epic, count, selected, onSelect } = props;
   if (!epic)
     return (
       <div className="epic-head">
@@ -171,10 +177,12 @@ function EpicHead({ epic, count }: { epic: Epic | null; count: number }) {
     );
   const [full, empty] = epic.total ? progressCells(epic.done, epic.total) : ["", ""];
   return (
-    <div className="epic-head" title={epic.summary}>
-      <a href={epic.url} className={jiraClass(epic.category)}>
-        {epic.key}
-      </a>
+    <div
+      className={`epic-head ${selected ? "selected" : ""}`}
+      title={epic.summary}
+      onClick={onSelect}
+    >
+      <span className={`key ${jiraClass(epic.category)}`}>{epic.key}</span>
       <span className="grow summary">{epic.summary}</span>
       {epic.total > 0 && (
         <span title={`${epic.done} of ${epic.total} issues done`}>
@@ -243,8 +251,18 @@ export function Inbox(
                 {it.nothing && "nothing needs you · "}can wait · {it.count}
               </div>
             );
-          if (it.kind === "epic")
-            return <EpicHead key={`epic-${n}`} epic={it.epic} count={it.count} />;
+          if (it.kind === "epic") {
+            const id = `epic:${it.epic?.key}`;
+            return (
+              <EpicHead
+                key={`epic-${n}`}
+                epic={it.epic}
+                count={it.count}
+                selected={id === selected}
+                onSelect={() => onSelect(id)}
+              />
+            );
+          }
           const { row, later, lead } = it;
           const { pr, dim, graph } = row;
           const sel = pr.id === selected;

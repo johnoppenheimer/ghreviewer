@@ -339,6 +339,8 @@ function Detail({ pr, now, approve }: { pr: PrDetail; now: number; approve: Reac
 
 export function PrView(props: {
   summary: PrSummary | null;
+  /** A selected epic instead of a PR: its key and its Jira ticket. */
+  epic: { key: string; body: ReactNode } | null;
   detail: PrDetail | undefined;
   error: string | null;
   focused: boolean;
@@ -362,7 +364,7 @@ export function PrView(props: {
   onLink: (url: string) => void;
 }) {
   const { summary, detail, error, focused, now, paneRef, headRight, headState, approve } = props;
-  const { tabs, firstPromptTab, tab, tabBody, onTab, onFocus, onLink } = props;
+  const { epic, tabs, firstPromptTab, tab, tabBody, onTab, onFocus, onLink } = props;
   // A PR renders in the background, so holding j/k drops the PRs it passes and only shows titles.
   const shown = useDeferredValue(detail);
   const body =
@@ -376,7 +378,9 @@ export function PrView(props: {
   return (
     <div className={`col ${focused ? "focused" : ""}`} onMouseDown={onFocus}>
       <div className={`col-head ${headState}`} data-tauri-drag-region>
-        <span className="grow">{summary ? `${summary.repo}#${summary.number}` : "PR"}</span>
+        <span className="grow">
+          {summary ? `${summary.repo}#${summary.number}` : (epic?.key ?? "PR")}
+        </span>
         {summary && !detail && !error ? <span>loading…</span> : headRight}
       </div>
       {summary && tabs.length > 1 && (
@@ -404,7 +408,7 @@ export function PrView(props: {
         }}
       >
         {error && <div className="empty error">{error}</div>}
-        {!summary && <div className="empty">No PR selected.</div>}
+        {!summary && (epic?.body ?? <div className="empty">No PR selected.</div>)}
         {summary && !body && (
           <div className="pr-pane">
             <h1 className="pr-title">

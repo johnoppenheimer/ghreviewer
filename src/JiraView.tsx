@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { useMemo } from "react";
 import type { Ticket } from "./api";
-import { jiraClass, relTime } from "./model";
+import { jiraClass, progressCells, relTime } from "./model";
 
 /** Jira's rendered HTML: links made absolute, and images (which need a Jira session) as links. */
 function JiraHtml({ html, base }: { html: string; base: string }) {
@@ -43,6 +43,7 @@ export function JiraView(props: {
     ["reporter", t.reporter],
     ["priority", t.priority],
   ];
+  const bar = t.children?.[1] ? progressCells(...t.children) : null;
   return (
     <div className="pr-pane">
       {tickets.length > 1 && (
@@ -81,6 +82,17 @@ export function JiraView(props: {
             <span>
               <a href={t.parent.url}>{t.parent.key}</a> {t.parent.summary}{" "}
               <span className="dim">{t.parent.kind}</span>
+            </span>
+          </>
+        )}
+        {t.children && bar && (
+          <>
+            <span className="k">progress</span>
+            <span>
+              <span className={jiraClass(t.category)}>{bar[0]}</span>
+              <span className="dim">
+                {bar[1]} {t.children[0]}/{t.children[1]} done
+              </span>
             </span>
           </>
         )}

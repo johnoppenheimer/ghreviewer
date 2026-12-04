@@ -296,6 +296,19 @@ export function inboxLayout(
   return { rows, items };
 }
 
+/** Where j/k stop in the inbox: epic headers and each PR once. `id` is the PR's, or `epic:<key>`. */
+export type Stop = { id: string; pr?: PrSummary; epic?: Epic };
+export function inboxStops(items: InboxItem[]): Stop[] {
+  const stops = new Map<string, Stop>();
+  for (const it of items) {
+    if (it.kind === "row")
+      stops.set(it.row.pr.id, stops.get(it.row.pr.id) ?? { id: it.row.pr.id, pr: it.row.pr });
+    else if (it.kind === "epic" && it.epic)
+      stops.set(`epic:${it.epic.key}`, { id: `epic:${it.epic.key}`, epic: it.epic });
+  }
+  return [...stops.values()];
+}
+
 /** An 8-cell progress bar, as its filled and empty parts. */
 export function progressCells(done: number, total: number): [string, string] {
   const n = Math.min(8, Math.round((done / total) * 8));

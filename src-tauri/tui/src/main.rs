@@ -15,11 +15,11 @@ use ghreviewer_core::{
         in_scope, layout, matches_filter, parse_ms, picked_by_default, rel_time, sidebar_items,
         stack_rows,
     },
-    jira::Ticket,
+    jira::{Epic, Ticket},
     local::Worktree,
     sync::PrSummary,
 };
-use pr::{ACCENT, DIM, FAIL, OK, SEL, WARN, check_glyph, jira_color, review_label};
+use pr::{ACCENT, DIM, FAIL, OK, SEL, WARN, check_glyph, jira_color, progress_cells, review_label};
 use ratatui::{
     Frame,
     crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -87,7 +87,10 @@ const HELP: &[(&str, &str)] = &[
     ("{ / }", "previous / next ticket (Jira tab)"),
     ("/", "filter the inbox or the repos; Esc clears it"),
     ("t", "next rule (all, then each rule)"),
-    ("o", "open the PR in the browser (over SSH: copy its link)"),
+    (
+        "o",
+        "open the PR, or the selected epic, in the browser (over SSH: copy its link)",
+    ),
     ("u", "toggle unread"),
     (
         "z",
@@ -172,6 +175,8 @@ struct App {
     active: Vec<Run>,
     /// The run under the cursor, when it's in that list rather than on a PR.
     run_sel: Option<usize>,
+    /// An epic header selected in the inbox instead of a PR: the pane shows its ticket.
+    epic_sel: Option<Epic>,
     /// The repos column has the keys (`pr_focus` is then false).
     side_focus: bool,
     /// Repos the sync knows, for the repos column.
@@ -261,12 +266,6 @@ fn epic_head(
     }
     right.push(Span::styled(count.to_string(), DIM));
     spread(left, right, width)
-}
-
-/// An 8-cell progress bar, as its filled and empty parts.
-fn progress_cells(done: u32, total: u32) -> (String, String) {
-    let n = (done as f64 / total as f64 * 8.0).round() as usize;
-    ("▰".repeat(n.min(8)), "▱".repeat(8 - n.min(8)))
 }
 
 fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
@@ -370,7 +369,41 @@ fn base64(bytes: &[u8]) -> String {
 
 impl App {
     fn selected(&self) -> Option<&PrSummary> {
+        if self.epic_sel.is_some() {
+            return None;
+        }
         self.rows.get(self.sel).map(|r| &self.inbox[r.pr])
+    }
+
+    /// Where j/k stop in the inbox (indexes into `items`): rows and epic headers.
+    fn stops(&self) -> Vec<usize> {
+        let stop = |it: &Item| matches!(it, Item::Row { .. } | Item::Epic { epic: Some(_), .. });
+        (0..self.items.len())
+            .filter(|&k| stop(&self.items[k]))
+            .collect()
+    }
+
+    /// Whether `items[k]` is what's selected in the inbox.
+    fn is_sel(&self, k: usize) -> bool {
+        match (&self.items[k], &self.epic_sel) {
+            (Item::Epic { epic: Some(e), .. }, Some(s)) => e.key == s.key,
+            (Item::Row { i, .. }, None) => *i == self.sel,
+            _ => false,
+        }
+    }
+
+    /// Selects `items[k]`: a row picks its PR, an epic header shows the epic.
+    fn go_item(&mut self, k: usize) {
+        match &self.items[k] {
+            &Item::Row { i, .. } => self.go(i),
+            Item::Epic { epic: Some(e), .. } => {
+                self.epic_sel = Some(e.clone());
+                self.load_detail();
+                self.load_tickets();
+                self.scroll = 0;
+            }
+            _ => {}
+        }
     }
 
     fn say(&mut self, res: anyhow::Result<()>) {
@@ -421,19 +454,33 @@ impl App {
             Some(i) if i + 1 < self.active.len() => self.run_sel = Some(i + 1),
             Some(_) => {
                 self.run_sel = None;
-                self.go(0);
+                if let Some(&k) = self.stops().first() {
+                    self.go_item(k);
+                }
             }
-            None => self.go(self.sel + 1),
+            None => {
+                let stops = self.stops();
+                let at = stops.iter().position(|&k| self.is_sel(k));
+                if let Some(&k) = stops.get(at.map_or(0, |a| a + 1)) {
+                    self.go_item(k);
+                }
+            }
         }
     }
 
     fn up(&mut self) {
         match self.run_sel {
             Some(i) => self.run_sel = Some(i.saturating_sub(1)),
-            None if self.sel == 0 && !self.active.is_empty() => {
-                self.run_sel = Some(self.active.len() - 1)
+            None => {
+                let stops = self.stops();
+                match stops.iter().position(|&k| self.is_sel(k)) {
+                    Some(0) | None if !self.active.is_empty() => {
+                        self.run_sel = Some(self.active.len() - 1)
+                    }
+                    Some(a) if a > 0 => self.go_item(stops[a - 1]),
+                    _ => {}
+                }
             }
-            None => self.go(self.sel.saturating_sub(1)),
         }
     }
 
@@ -497,6 +544,13 @@ impl App {
             in_rule(p) && in_scope(p, scope) && matches_filter(p, filter)
         });
         (self.rows, self.items) = layout(&self.inbox, rows, self.smart);
+        // A selected epic that left the inbox falls back to the PR.
+        if let Some(e) = &self.epic_sel {
+            let here = |it: &Item| matches!(it, Item::Epic { epic: Some(x), .. } if x.key == e.key);
+            if !self.items.iter().any(here) {
+                self.epic_sel = None;
+            }
+        }
         let picked = self.picked.as_ref();
         let at = picked.and_then(|id| self.rows.iter().position(|r| &self.inbox[r.pr].id == id));
         self.sel = at.unwrap_or(0).min(self.rows.len().saturating_sub(1));
@@ -601,9 +655,11 @@ impl App {
 
     /// Re-reads the selected PR's tickets: the sync may have fetched them since.
     fn load_tickets(&mut self) {
-        let keys: Vec<String> = self.selected().map_or(Vec::new(), |p| {
-            p.jira.iter().map(|t| t.key.clone()).collect()
-        });
+        let keys: Vec<String> = match (&self.epic_sel, self.selected()) {
+            (Some(e), _) => vec![e.key.clone()],
+            (None, Some(p)) => p.jira.iter().map(|t| t.key.clone()).collect(),
+            (None, None) => Vec::new(),
+        };
         self.tickets = if keys.is_empty() {
             Vec::new()
         } else {
@@ -763,6 +819,7 @@ impl App {
             return;
         }
         self.sel = to.min(self.rows.len() - 1);
+        self.epic_sel = None;
         let pr = &self.inbox[self.rows[self.sel].pr];
         let (id, unread) = (pr.id.clone(), pr.unread);
         self.picked = Some(id.clone());
@@ -784,7 +841,11 @@ impl App {
     }
 
     fn open(&mut self) {
-        let Some(url) = self.selected().map(|p| p.url.clone()) else {
+        let url = match &self.epic_sel {
+            Some(e) => Some(e.url.clone()),
+            None => self.selected().map(|p| p.url.clone()),
+        };
+        let Some(url) = url else {
             return;
         };
         // Over SSH, `open` would run on the server: copy the link to your clipboard instead (OSC 52).
@@ -1321,7 +1382,10 @@ impl App {
             .map(|r| self.run_item(r, width, now))
             .collect();
         let mut at = self.run_sel;
-        for item in &self.items {
+        for (k, item) in self.items.iter().enumerate() {
+            if self.run_sel.is_none() && self.is_sel(k) {
+                at = Some(items.len());
+            }
             match item {
                 Item::Wait { count, nothing } => {
                     let lead = if *nothing {
@@ -1338,9 +1402,6 @@ impl App {
                     items.push(ListItem::new(epic_head(epic.as_ref(), *count, width)))
                 }
                 &Item::Row { i, lead, later } => {
-                    if i == self.sel && self.run_sel.is_none() {
-                        at = Some(items.len());
-                    }
                     let lead = lead.map(|l| &self.inbox[l]);
                     items.push(self.inbox_item(&self.rows[i], later, lead, width, now));
                 }
@@ -1480,6 +1541,16 @@ impl App {
 
     /// Tab names with their run's mark, and what the keys can do on the right.
     fn pr_titles(&self, width: usize) -> (Line<'static>, Line<'static>) {
+        if let Some(e) = &self.epic_sel {
+            let key = Span::styled(
+                format!(" {} ", e.key),
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            );
+            return (
+                Line::from(key),
+                Line::styled(" o open in Jira ", DIM).right_aligned(),
+            );
+        }
         let head_oid = self.pr().and_then(|p| p["headRefOid"].as_str());
         let mut tabs = vec![Span::raw(" ")];
         // The PR tab shows when the tab's prompt isn't here (like the fix tab before it ran).
@@ -1552,6 +1623,18 @@ impl App {
             .border_style(if self.pr_focus { ACCENT } else { DIM });
         let inner = block.inner(area);
         self.pane_height = inner.height;
+        if self.epic_sel.is_some() {
+            let lines = match self.tickets.first() {
+                Some(t) => pr::jira_lines(t, &[], inner.width as usize, now_ms()),
+                None => vec![Line::styled("Not fetched from Jira yet.", DIM)],
+            };
+            let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+            self.pane_lines = para.line_count(inner.width);
+            self.scroll = self.scroll.min(self.max_scroll());
+            f.render_widget(block, area);
+            f.render_widget(para.scroll((self.scroll, 0)), inner);
+            return;
+        }
         let Some(detail) = self.pr() else {
             let text = if self.selected().is_some() {
                 "Loading…"
@@ -1859,6 +1942,7 @@ fn main() -> anyhow::Result<()> {
         input: String::new(),
         active: Vec::new(),
         run_sel: None,
+        epic_sel: None,
     };
     app.reload(); // the cache shows right away, the first sync follows
     let mut term = ratatui::init();

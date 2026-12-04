@@ -9,6 +9,7 @@ import {
   ghImageSrc,
   inScope,
   inboxLayout,
+  inboxStops,
   jiraClass,
   pickedByDefault,
   recent,
@@ -186,6 +187,16 @@ test("inboxLayout groups stacks by epic, the can wait line between blocks (as in
   expect(show(plain, true)).toEqual(["#1", "#2", "#3", "wait 2 false", "#4~", "#5~"]);
   expect(show([withEpics(4, "waiting", [])], true)).toEqual(["wait 1 true", "#4~"]);
   expect(show(prs, false).some((s) => s.startsWith("wait"))).toBe(false);
+  // j/k stop on each epic and each PR once; "no epic" isn't a stop.
+  const stops = inboxStops(
+    inboxLayout(
+      stackRows(prs, () => true),
+      true,
+    ).items,
+  );
+  const [p1, p2, p3, p4, p5] = prs.map((p) => p.id);
+  expect(stops.map((s) => s.id)).toEqual(["epic:E1", p1, "epic:E2", p3, "epic:E3", p4, p2, p5]);
+  expect(stops[0].epic?.key).toBe("E1");
 });
 
 test("sidebar orders orgs and repos, counts, hides, filters", () => {

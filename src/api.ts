@@ -65,6 +65,8 @@ export type Ticket = TicketRef & {
   parent: { key: string; url: string; summary: string; kind: string } | null;
   descriptionHtml: string;
   comments: { author: string; created: string; bodyHtml: string }[];
+  /** Epics only, when epic blocks are on: done and total child issues. */
+  children: [number, number] | null;
 };
 
 export type Status = {

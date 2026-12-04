@@ -99,7 +99,7 @@ export const HELP: [string, string][] = [
   ["Ctrl-d / Ctrl-u", "scroll PR half a page"],
   ["/", "filter focused list"],
   ["Esc", "clear filter / close"],
-  ["o", "open PR in browser"],
+  ["o", "open PR or epic in browser"],
   ["Cmd-r", "refresh now"],
   ["u", "toggle unread"],
   ["z", "snooze the PR under “can wait”, or wake it (smart inbox)"],

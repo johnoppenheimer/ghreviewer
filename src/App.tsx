@@ -30,6 +30,7 @@ import {
   sidebarItems,
   stackRows,
   inboxLayout,
+  inboxStops,
   step,
   useThemeName,
 } from "./model";
@@ -276,7 +277,7 @@ export default function App() {
     items.findIndex((i) => i.key === sideKey),
   );
   const side = items[sideIdx];
-  const { rows, items: inboxItems } = useMemo(
+  const { items: inboxItems } = useMemo(
     () =>
       inboxLayout(
         stackRows(
@@ -288,12 +289,19 @@ export default function App() {
     [inbox, side.key, filters, rule, config?.smart_inbox],
   );
   // A PR in two epic blocks is visited once, at its first place.
-  const prs = useMemo(() => [...new Set(rows.map((r) => r.pr))], [rows]);
-  const prIdx = Math.max(
-    0,
-    prs.findIndex((p) => p.id === prId),
-  );
-  const selected = prs[prIdx] ?? null;
+  const stops = useMemo(() => inboxStops(inboxItems), [inboxItems]);
+  const found = stops.findIndex((s) => s.id === prId);
+  // Until you pick one, the first PR rather than the epic heading it.
+  const stopIdx =
+    found >= 0
+      ? found
+      : Math.max(
+          0,
+          stops.findIndex((s) => s.pr),
+        );
+  const stopId = stops[stopIdx]?.id ?? null;
+  const selected = stops[stopIdx]?.pr ?? null;
+  const selectedEpic = stops[stopIdx]?.epic ?? null;
 
   // Keyed by what the inbox knows changed, so a PR is only re-fetched when it moved.
   const detail = useQuery({
@@ -315,8 +323,8 @@ export default function App() {
       const i = step(items.length, sideIdx, delta);
       if (i >= 0) setSideKey(items[i].key);
     } else if (focus === 1) {
-      const i = step(prs.length, prIdx, delta);
-      if (i >= 0) setPrId(prs[i].id);
+      const i = step(stops.length, stopIdx, delta);
+      if (i >= 0) setPrId(stops[i].id);
     } else if (pickable && Number.isFinite(delta) && review?.findings[cursor + delta]) {
       // j/k step through findings; past either end they scroll the pane again.
       setCursor(cursor + delta);
@@ -331,7 +339,16 @@ export default function App() {
   };
 
   const toggleUnread = () => selected && fire(api.setUnread(selected.id, !selected.unread));
-  const openSelected = () => selected && fire(openUrl(selected.url));
+  const openSelected = () => {
+    const url = selectedEpic?.url ?? selected?.url;
+    if (url) fire(openUrl(url));
+  };
+  // The selected epic's own ticket, which the sync caches with the others.
+  const epicTicket = useQuery({
+    queryKey: ["tickets", selectedEpic?.key],
+    queryFn: () => api.tickets([selectedEpic!.key]),
+    enabled: !!selectedEpic,
+  }).data?.[0];
 
   // Local worktree of the PR branch; cheap (`git worktree list`), so re-checked on every visit.
   const branch = detail.data?.id === selected?.id ? detail.data?.headRefName : undefined;
@@ -578,7 +595,7 @@ export default function App() {
       case "enter":
         if (focus === 0 && side.kind === "run") return openRun(side.run);
         // Moving towards the shown PR picks it.
-        if (selected) setPrId(selected.id);
+        if (stopId) setPrId(stopId);
         return setFocus((f) => Math.min(2, f + 1));
       case "pageDown":
       case "pageUp":
@@ -685,7 +702,7 @@ export default function App() {
     { label: "settings", run: () => setOverlay("settings") },
     { label: "open config file", run: () => fire(api.openConfig()) },
     { label: "install ghr command (terminal UI)", run: () => fire(api.installCli()) },
-    { label: "open PR in browser", run: openSelected },
+    { label: "open PR or epic in browser", run: openSelected },
     { label: "toggle unread", run: toggleUnread },
     ...(config?.smart_inbox && selected
       ? [
@@ -799,7 +816,7 @@ export default function App() {
         items={inboxItems}
         running={runningPrs}
         smart={!!config?.smart_inbox}
-        selected={selected?.id ?? null}
+        selected={stopId}
         focused={focus === 1}
         empty={empty}
         now={now}
@@ -816,6 +833,16 @@ export default function App() {
         }}
       />
       <PrView
+        epic={
+          selectedEpic && {
+            key: selectedEpic.key,
+            body: epicTicket ? (
+              <JiraView tickets={[epicTicket]} ticket={epicTicket} now={now} onTicket={() => {}} />
+            ) : (
+              <div className="empty">{selectedEpic.summary}: not fetched from Jira yet.</div>
+            ),
+          }
+        }
         summary={selected}
         detail={detail.data}
         error={detail.error ? String(detail.error) : null}
@@ -831,7 +858,7 @@ export default function App() {
         tabBody={tabBody}
         onTab={switchTab}
         onFocus={() => {
-          if (selected) setPrId(selected.id);
+          if (stopId) setPrId(stopId);
           setFocus(2);
         }}
         onLink={(url) => fire(openUrl(url))}

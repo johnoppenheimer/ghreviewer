@@ -562,6 +562,12 @@ pub fn jira_color(category: &str) -> Color {
     }
 }
 
+/// An 8-cell progress bar, as its filled and empty parts.
+pub fn progress_cells(done: u32, total: u32) -> (String, String) {
+    let n = (done as f64 / total as f64 * 8.0).round() as usize;
+    ("▰".repeat(n.min(8)), "▱".repeat(8 - n.min(8)))
+}
+
 /// The Jira tab: ticket `t`, among the `keys` named in the PR title. Like `src/JiraView.tsx`.
 pub fn jira_lines(t: &Ticket, keys: &[String], width: usize, now: u64) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -611,6 +617,14 @@ pub fn jira_lines(t: &Ticket, keys: &[String], width: usize, now: u64) -> Vec<Li
             key("parent"),
             Span::raw(format!("{} {} ", p.key, p.summary)),
             Span::styled(p.kind.clone(), DIM),
+        ]));
+    }
+    if let Some((done, total)) = t.children.filter(|c| c.1 > 0) {
+        let (full, empty) = progress_cells(done, total);
+        out.push(Line::from(vec![
+            key("progress"),
+            Span::styled(full, jira_color(&t.category)),
+            Span::styled(format!("{empty} {done}/{total} done"), DIM),
         ]));
     }
     if !t.labels.is_empty() {

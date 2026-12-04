@@ -508,11 +508,22 @@ a:hover {
   gap: 1ch;
   padding: 10px 10px 4px;
   border-bottom: 1px solid var(--border);
+  border-left: 2px solid transparent;
   white-space: nowrap;
 }
-.epic-head a {
+.epic-head .key {
   font-weight: bold;
-  text-decoration: none;
+}
+.epic-head:has(.key) {
+  cursor: pointer;
+}
+.epic-head.selected {
+  background: var(--bg_alt);
+  border-left-color: var(--dim);
+}
+.col.focused .epic-head.selected {
+  background: var(--sel);
+  border-left-color: var(--accent);
 }
 .epic-head .summary {
   overflow: hidden;
