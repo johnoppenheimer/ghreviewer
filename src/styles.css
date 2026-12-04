@@ -501,6 +501,23 @@ a:hover {
   flex: 1;
   border-top: 1px solid var(--border);
 }
+/* Jira epic blocks: a header row per epic, then its stacks. */
+.epic-head {
+  display: flex;
+  align-items: baseline;
+  gap: 1ch;
+  padding: 10px 10px 4px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.epic-head a {
+  font-weight: bold;
+  text-decoration: none;
+}
+.epic-head .summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* Muted by color, not opacity: stays readable, and unlike greyed stack parents. The unread dot keeps its color. */
 .pr-row.can-wait,
 .pr-row.can-wait :not(.dot) {
@@ -835,5 +852,10 @@ details[open] > summary::before {
   white-space: pre-wrap;
 }
 /* The tab's preview morphs into it (App expandFile). */
-.panel.file-panel { view-transition-name: run-file; }
-::view-transition-group(run-file) { animation-duration: 400ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); }
+.panel.file-panel {
+  view-transition-name: run-file;
+}
+::view-transition-group(run-file) {
+  animation-duration: 400ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}

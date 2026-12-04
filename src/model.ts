@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Config, Finding, Next, PrDetail, PrSummary, Run, TicketRef } from "./api";
+import type { Config, Epic, Finding, Next, PrDetail, PrSummary, Run, TicketRef } from "./api";
 
 // Inbox ranking, stacks, filtering, sidebarItems, inScope, canApprove, pickedByDefault and botReviews have a Rust twin
 // for the TUI (src-tauri/core/src/inbox.rs): change both, with their tests.
@@ -223,6 +223,83 @@ export function stackLeads(rows: PrRow[]): (PrSummary | undefined)[] {
     if (!r.dim && (!lead || rank(r.pr) < rank(lead))) leads[start] = r.pr;
   });
   return leads;
+}
+
+/** What the inbox lists: rows (`i` indexes the layout's rows), and the lines between them. */
+export type InboxItem =
+  | { kind: "row"; i: number; row: PrRow; lead?: PrSummary; later: boolean }
+  | { kind: "wait"; count: number; nothing: boolean }
+  | { kind: "epic"; epic: Epic | null; count: number };
+
+/**
+ * The stacked `stacked` rows as the inbox lists them. With epics, a block per epic in the order of
+ * its first stack (its most urgent, in the smart inbox), then the PRs with no epic. A stack goes in
+ * every epic of its lead. The smart inbox's "can wait" line goes between epic blocks, and again
+ * within the no-epic PRs. Rows can repeat, so the layout has its own. Like `layout` in inbox.rs.
+ */
+export function inboxLayout(
+  stacked: PrRow[],
+  smart: boolean,
+): { rows: PrRow[]; items: InboxItem[] } {
+  const leads = stackLeads(stacked);
+  const stacks: { lead: PrSummary; rows: PrRow[] }[] = [];
+  stacked.forEach((r, i) => {
+    if (!r.graph || r.graph.depth === 0) stacks.push({ lead: leads[i] ?? r.pr, rows: [] });
+    stacks[stacks.length - 1].rows.push(r);
+  });
+  type Stack = (typeof stacks)[number];
+  const groups = new Map<string, { epic: Epic; stacks: Stack[] }>();
+  const loose: Stack[] = [];
+  for (const s of stacks) {
+    const epics = s.lead.jira.flatMap((t) => (t.epic ? [t.epic] : []));
+    if (!epics.length) loose.push(s);
+    for (const e of new Map(epics.map((e) => [e.key, e])).values()) {
+      if (!groups.has(e.key)) groups.set(e.key, { epic: e, stacks: [] });
+      groups.get(e.key)!.stacks.push(s);
+    }
+  }
+  const blocks: { epic: Epic | null; stacks: Stack[] }[] = [...groups.values()];
+  const heads = blocks.length > 0;
+  blocks.push({ epic: null, stacks: loose });
+
+  const later = (s: Stack) => smart && canWait(s.lead);
+  const shown = (ss: Stack[]) => ss.reduce((n, s) => n + s.rows.filter((r) => !r.dim).length, 0);
+  let nothing = stacks.every(later);
+  const rows: PrRow[] = [];
+  const items: InboxItem[] = [];
+  const wait = (count: number) => {
+    items.push({ kind: "wait", count, nothing });
+    nothing = false;
+  };
+  let epicWaited = false;
+  blocks.forEach(({ epic, stacks: ss }, b) => {
+    if (!ss.length) return;
+    // Blocks come ranked by their first stack: once one can wait, all the next ones can.
+    if (epic && !epicWaited && later(ss[0])) {
+      wait(shown(blocks.slice(b).flatMap((g) => (g.epic ? g.stacks : []))));
+      epicWaited = true;
+    }
+    if (heads) items.push({ kind: "epic", epic, count: shown(ss) });
+    let waited = !!epic;
+    ss.forEach((s, k) => {
+      if (!waited && later(s)) {
+        wait(shown(ss.slice(k)));
+        waited = true;
+      }
+      s.rows.forEach((row, j) => {
+        const lead = smart && j === 0 && s.lead !== row.pr ? s.lead : undefined;
+        items.push({ kind: "row", i: rows.length, row, lead, later: later(s) });
+        rows.push(row);
+      });
+    });
+  });
+  return { rows, items };
+}
+
+/** An 8-cell progress bar, as its filled and empty parts. */
+export function progressCells(done: number, total: number): [string, string] {
+  const n = Math.min(8, Math.round((done / total) * 8));
+  return ["▰".repeat(n), "▱".repeat(8 - n)];
 }
 
 export function matchesFilter(pr: PrSummary, filter: string): boolean {

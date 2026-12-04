@@ -100,6 +100,8 @@ command = ["open", "-a", "Cursor", "{path}"]
 # email = "you@acme.com"
 # prefixes = ["TI"]
 # token_env = "JIRA_API_TOKEN"
+# Groups the inbox into a block per epic, with its status and progress (one more Jira call per epic):
+# epics = true
 
 [themes.dark]
 bg = "#0b0b0b"
@@ -181,6 +183,8 @@ pub struct Jira {
     #[serde(skip_serializing)]
     pub token: String,
     pub token_env: String,
+    /// Groups the inbox into a block per epic.
+    pub epics: bool,
 }
 
 impl Jira {
@@ -412,6 +416,11 @@ pub fn apply_settings(text: &str, s: &Settings) -> Result<String> {
         if !j.token.is_empty() {
             t["token"] = value(&j.token);
         }
+        if j.epics {
+            t["epics"] = value(true);
+        } else {
+            t.remove("epics");
+        }
     }
 
     let out = doc.to_string();
@@ -569,6 +578,9 @@ mod tests {
         s.jira.token = "new".into();
         let out = apply_settings(&out, &s).unwrap();
         assert_eq!(toml::from_str::<Config>(&out).unwrap().jira.token, "new");
+        s.jira.epics = true;
+        let out = apply_settings(&out, &s).unwrap();
+        assert!(toml::from_str::<Config>(&out).unwrap().jira.epics);
         // The webview never gets the token.
         assert!(!serde_json::to_string(&j).unwrap().contains("old"));
     }

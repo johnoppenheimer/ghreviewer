@@ -8,6 +8,7 @@ import {
   canWait,
   ghImageSrc,
   inScope,
+  inboxLayout,
   jiraClass,
   pickedByDefault,
   recent,
@@ -134,6 +135,57 @@ test("smart inbox ranks by state, stacks by their most urgent PR", () => {
   const rows = stackRows(byNext([done, root, alone, child, parent]), (p) => !p.context);
   expect(rows.map((r) => r.pr)).toEqual([parent, root, child, alone, done]);
   expect(stackLeads(rows)).toEqual([child, undefined, undefined, alone, done]);
+});
+
+test("inboxLayout groups stacks by epic, the can wait line between blocks (as inbox.rs)", () => {
+  const withEpics = (n: number, next: PrSummary["next"], epics: string[]): PrSummary => ({
+    ...pr("o/r"),
+    number: n,
+    next,
+    jira: epics.map((key) => ({
+      key: `T-${n}`,
+      category: "new",
+      epic: { key, url: "", summary: "", category: "", done: 0, total: 0 },
+    })),
+  });
+  // Ranked as the smart inbox does; #1 names tickets in two epics.
+  const prs = [
+    withEpics(1, "back", ["E1", "E2"]),
+    withEpics(2, "new", []),
+    withEpics(3, "ready", ["E2"]),
+    withEpics(4, "waiting", ["E3"]),
+    withEpics(5, "waiting", []),
+  ];
+  const show = (all: PrSummary[], smart: boolean) =>
+    inboxLayout(
+      stackRows(all, () => true),
+      smart,
+    ).items.map((it) =>
+      it.kind === "row"
+        ? `#${it.row.pr.number}${it.later ? "~" : ""}`
+        : it.kind === "wait"
+          ? `wait ${it.count} ${it.nothing}`
+          : `${it.epic?.key ?? "-"} ${it.count}`,
+    );
+  expect(show(prs, true)).toEqual([
+    "E1 1",
+    "#1",
+    "E2 2",
+    "#1",
+    "#3",
+    "wait 1 false",
+    "E3 1",
+    "#4~",
+    "- 2",
+    "#2",
+    "wait 1 false",
+    "#5~",
+  ]);
+  // No epics: the plain smart inbox, and nothing needs you when all can wait.
+  const plain = prs.map((p) => ({ ...p, jira: [] }));
+  expect(show(plain, true)).toEqual(["#1", "#2", "#3", "wait 2 false", "#4~", "#5~"]);
+  expect(show([withEpics(4, "waiting", [])], true)).toEqual(["wait 1 true", "#4~"]);
+  expect(show(prs, false).some((s) => s.startsWith("wait"))).toBe(false);
 });
 
 test("sidebar orders orgs and repos, counts, hides, filters", () => {

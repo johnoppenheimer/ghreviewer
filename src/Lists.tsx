@@ -1,16 +1,15 @@
 import { type CSSProperties, Fragment, useEffect, useRef } from "react";
-import type { Run } from "./api";
+import type { Epic, Run } from "./api";
 import {
   type Graph,
+  type InboxItem,
   NEXT_CLASS,
-  type PrRow,
   REVIEW_LABEL,
   type SideItem,
-  canWait,
   checkGlyph,
   jiraClass,
+  progressCells,
   relTime,
-  stackLeads,
   titleParts,
 } from "./model";
 import { PixelSpinner } from "./RunView";
@@ -161,13 +160,43 @@ function StackLines({ g }: { g: Graph }) {
   );
 }
 
+/** An epic block's header: key (opens it in Jira), summary, progress bar, PR count. */
+function EpicHead({ epic, count }: { epic: Epic | null; count: number }) {
+  if (!epic)
+    return (
+      <div className="epic-head">
+        <span className="grow dim">no epic</span>
+        <span className="dim">{count}</span>
+      </div>
+    );
+  const [full, empty] = epic.total ? progressCells(epic.done, epic.total) : ["", ""];
+  return (
+    <div className="epic-head" title={epic.summary}>
+      <a href={epic.url} className={jiraClass(epic.category)}>
+        {epic.key}
+      </a>
+      <span className="grow summary">{epic.summary}</span>
+      {epic.total > 0 && (
+        <span title={`${epic.done} of ${epic.total} issues done`}>
+          <span className={jiraClass(epic.category)}>{full}</span>
+          <span className="dim">
+            {empty} {epic.done}/{epic.total}
+          </span>
+        </span>
+      )}
+      <span className="dim">{count}</span>
+    </div>
+  );
+}
+
 export function Inbox(
   props: FilterProps & {
     title: string;
-    rows: PrRow[];
+    /** From `inboxLayout`. */
+    items: InboxItem[];
     /** PRs with a prompt running on them. */
     running: Set<string>;
-    /** Smart inbox: rows come ranked (`byNext`); show each state and where "can wait" starts. */
+    /** Smart inbox: rows come ranked (`byNext`); show each state. */
     smart: boolean;
     selected: string | null;
     focused: boolean;
@@ -179,17 +208,17 @@ export function Inbox(
     onSelect: (id: string) => void;
   },
 ) {
-  const { title, rows, running, smart, selected, focused, empty, now, rules, rule } = props;
+  const { title, items, running, smart, selected, focused, empty, now, rules, rule } = props;
   const { onRule, onSelect } = props;
   const scrollRef = useScrollToSelected(selected);
-  const leads = smart ? stackLeads(rows) : [];
-  const waitAt = leads.findIndex((lead) => lead && canWait(lead));
-  const waiting = waitAt < 0 ? 0 : rows.slice(waitAt).filter((r) => !r.dim).length;
+  const rows = items.flatMap((it) => (it.kind === "row" ? [it.row] : []));
+  // A PR in two epics is listed twice: one PR, counted once.
+  const count = new Set(rows.filter((r) => !r.dim).map((r) => r.pr.id)).size;
   return (
     <div className={`col ${focused ? "focused" : ""}`}>
       <div className="col-head" data-tauri-drag-region>
         <span className="grow">{title}</span>
-        <span>{rows.filter((r) => !r.dim).length}</span>
+        <span>{count}</span>
       </div>
       {rules.length > 1 && (
         <div className="tabs" title="t: next rule">
@@ -207,21 +236,23 @@ export function Inbox(
       <FilterInput {...props} />
       <div className="scroll" ref={scrollRef}>
         {rows.length === 0 && <div className="empty">{empty}</div>}
-        {rows.map(({ pr, dim, graph }, i) => {
+        {items.map((it, n) => {
+          if (it.kind === "wait")
+            return (
+              <div key={`wait-${n}`} className="rank-line">
+                {it.nothing && "nothing needs you · "}can wait · {it.count}
+              </div>
+            );
+          if (it.kind === "epic")
+            return <EpicHead key={`epic-${n}`} epic={it.epic} count={it.count} />;
+          const { row, later, lead } = it;
+          const { pr, dim, graph } = row;
           const sel = pr.id === selected;
           const unread = pr.unread && !dim;
-          const later = waitAt >= 0 && i >= waitAt;
-          // Why this stack ranks here, when it's a PR further down it.
-          const lead = leads[i] !== pr ? leads[i] : undefined;
           const [glyph, glyphCls] = checkGlyph(pr.checks);
           const review = pr.reviewDecision ? REVIEW_LABEL[pr.reviewDecision] : null;
           return (
-            <Fragment key={pr.id}>
-              {i === waitAt && (
-                <div className="rank-line">
-                  {i === 0 && "nothing needs you · "}can wait · {waiting}
-                </div>
-              )}
+            <Fragment key={`${pr.id}-${it.i}`}>
               <div
                 className={`row pr-row ${sel ? "selected" : ""} ${unread ? "unread" : ""} ${dim ? "stack-parent" : ""} ${later ? "can-wait" : ""}`}
                 style={{ "--depth": graph?.depth ?? 0 } as CSSProperties}

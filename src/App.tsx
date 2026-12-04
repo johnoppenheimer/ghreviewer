@@ -29,6 +29,7 @@ import {
   shouldMarkRead,
   sidebarItems,
   stackRows,
+  inboxLayout,
   step,
   useThemeName,
 } from "./model";
@@ -275,15 +276,19 @@ export default function App() {
     items.findIndex((i) => i.key === sideKey),
   );
   const side = items[sideIdx];
-  const rows = useMemo(
+  const { rows, items: inboxItems } = useMemo(
     () =>
-      stackRows(
-        config?.smart_inbox ? byNext(inbox) : inbox,
-        (pr) => inRule(pr) && inScope(pr, side.key) && matchesFilter(pr, filters[1]),
+      inboxLayout(
+        stackRows(
+          config?.smart_inbox ? byNext(inbox) : inbox,
+          (pr) => inRule(pr) && inScope(pr, side.key) && matchesFilter(pr, filters[1]),
+        ),
+        !!config?.smart_inbox,
       ),
     [inbox, side.key, filters, rule, config?.smart_inbox],
   );
-  const prs = useMemo(() => rows.map((r) => r.pr), [rows]);
+  // A PR in two epic blocks is visited once, at its first place.
+  const prs = useMemo(() => [...new Set(rows.map((r) => r.pr))], [rows]);
   const prIdx = Math.max(
     0,
     prs.findIndex((p) => p.id === prId),
@@ -454,8 +459,14 @@ export default function App() {
       setOverlay("file");
     };
     // A view transition morphs the tab's preview (if on screen) into the modal panel, both named run-file.
-    const src = document.querySelector<HTMLElement>(`.run-file-body[data-path="${CSS.escape(path)}"]`);
-    if (!src || !document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    const src = document.querySelector<HTMLElement>(
+      `.run-file-body[data-path="${CSS.escape(path)}"]`,
+    );
+    if (
+      !src ||
+      !document.startViewTransition ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
       return open();
     src.style.viewTransitionName = "run-file";
     document.startViewTransition(() => {
@@ -785,7 +796,7 @@ export default function App() {
       />
       <Inbox
         title={scopeTitle}
-        rows={rows}
+        items={inboxItems}
         running={runningPrs}
         smart={!!config?.smart_inbox}
         selected={selected?.id ?? null}

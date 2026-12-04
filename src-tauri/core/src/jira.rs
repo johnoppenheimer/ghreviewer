@@ -30,6 +30,8 @@ pub struct Ticket {
     /// Rendered by Jira; untrusted, sanitized by the frontend.
     pub description_html: String,
     pub comments: Vec<Comment>,
+    /// Epics only, when epic blocks are on: (done, total) of their child issues.
+    pub children: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -54,6 +56,57 @@ pub struct Comment {
 pub struct TicketRef {
     pub key: String,
     pub category: String,
+    /// Set when epic blocks are on and the ticket has an epic.
+    pub epic: Option<Epic>,
+}
+
+/// The epic a ticket belongs to, heading its block in the inbox.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Epic {
+    pub key: String,
+    pub url: String,
+    pub summary: String,
+    /// Empty until the epic itself is fetched.
+    pub category: String,
+    pub done: u32,
+    /// 0 until its children are counted.
+    pub total: u32,
+}
+
+// shortcut: matched by issue type name, misses a renamed epic type; upgrade to `hierarchyLevel == 1`.
+const EPIC: &str = "Epic";
+
+/// The parent issue to fetch to reach `t`'s epic: a sub-task's story.
+pub fn parent_to_climb(t: &Ticket) -> Option<&str> {
+    let p = t.parent.as_ref()?;
+    (t.kind != EPIC && p.kind != EPIC).then_some(p.key.as_str())
+}
+
+/// `t`'s epic (`t` itself when it is one), through its parent for a sub-task; `tickets` is the
+/// cache, which fills in the epic's status and progress.
+pub fn epic_of(t: &Ticket, tickets: &HashMap<String, Ticket>) -> Option<Epic> {
+    let epic_parent = |t: &Ticket| t.parent.clone().filter(|p| p.kind == EPIC);
+    let p = if t.kind == EPIC {
+        Parent {
+            key: t.key.clone(),
+            url: t.url.clone(),
+            summary: t.summary.clone(),
+            kind: t.kind.clone(),
+        }
+    } else {
+        epic_parent(t).or_else(|| epic_parent(tickets.get(parent_to_climb(t)?)?))?
+    };
+    let full = tickets.get(&p.key);
+    let (done, total) = full.and_then(|e| e.children).unwrap_or_default();
+    Some(Epic {
+        category: full.map(|e| e.category.clone()).unwrap_or_default(),
+        key: p.key,
+        url: p.url,
+        summary: p.summary,
+        done,
+        total,
+    })
 }
 
 /// Ticket keys named in a PR title, in brackets or not: `[TI-12] fix`, `TI-1, TI-2: fix`.
@@ -78,17 +131,23 @@ pub fn keys(title: &str, prefixes: &[String]) -> Vec<String> {
     keys
 }
 
-/// The title's tickets that were found in Jira (`categories`: key to status category).
+/// The title's tickets that were found in Jira (`tickets`: the cache), with their epic if `epics`.
 pub fn refs(
     title: &str,
     prefixes: &[String],
-    categories: &HashMap<String, String>,
+    tickets: &HashMap<String, Ticket>,
+    epics: bool,
 ) -> Vec<TicketRef> {
     keys(title, prefixes)
         .into_iter()
         .filter_map(|key| {
-            let category = categories.get(&key)?.clone();
-            Some(TicketRef { key, category })
+            let t = tickets.get(&key)?;
+            let epic = epics.then(|| epic_of(t, tickets)).flatten();
+            Some(TicketRef {
+                key,
+                category: t.category.clone(),
+                epic,
+            })
         })
         .collect()
 }
@@ -135,6 +194,7 @@ fn parse(base: &str, v: &Value) -> Ticket {
         parent,
         description_html: s("/renderedFields/description").unwrap_or_default(),
         comments,
+        children: None,
     }
 }
 
@@ -266,6 +326,53 @@ impl Jira {
         let v: Value = res.json().await.context("unexpected Jira response")?;
         Ok(Some(parse(Self::base(cfg)?, &v)))
     }
+
+    /// (done, total) of the issues under `epic`.
+    pub async fn children(&self, cfg: &config::Jira, epic: &str) -> Result<(u32, u32)> {
+        let token = self.token(cfg).await?;
+        let url = format!("{}/rest/api/3/search/jql", Self::base(cfg)?);
+        let (mut done, mut total, mut page) = (0, 0, None::<String>);
+        // shortcut: stops at 20 pages (2000 children), plenty for an epic.
+        for _ in 0..20 {
+            let body = serde_json::json!({
+                "jql": format!("parent = {epic}"),
+                "fields": ["status"],
+                "maxResults": 100,
+                "nextPageToken": page,
+            });
+            let req = self.http.post(&url).basic_auth(&cfg.email, Some(&token));
+            let res = req.json(&body).send().await?;
+            let status = res.status();
+            if !status.is_success() {
+                let text = res.text().await.unwrap_or_default();
+                bail!(
+                    "Jira {status} counting {epic}'s issues: {}",
+                    text.chars().take(200).collect::<String>()
+                );
+            }
+            let v: Value = res.json().await.context("unexpected Jira response")?;
+            let (d, t) = count_done(&v);
+            (done, total) = (done + d, total + t);
+            page = v["nextPageToken"].as_str().map(str::to_string);
+            if page.is_none() {
+                break;
+            }
+        }
+        Ok((done, total))
+    }
+}
+
+/// (done, total) of a search page's issues.
+fn count_done(page: &Value) -> (u32, u32) {
+    let issues = page["issues"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let done = issues
+        .iter()
+        .filter(|i| i.pointer("/fields/status/statusCategory/key") == Some(&"done".into()))
+        .count();
+    (done as u32, issues.len() as u32)
 }
 
 #[cfg(test)]
@@ -284,13 +391,82 @@ mod tests {
         assert!(keys("[TI-12]", &[]).is_empty());
         assert!(keys("[-12]", &["-".to_string()]).is_empty());
 
-        let found = HashMap::from([("TI-1".to_string(), "done".to_string())]);
-        let got = refs("[TI-1][TI-2]", &p, &found);
+        let t = Ticket {
+            key: "TI-1".into(),
+            category: "done".into(),
+            ..Default::default()
+        };
+        let found = HashMap::from([("TI-1".to_string(), t)]);
+        let got = refs("[TI-1][TI-2]", &p, &found, true);
         assert_eq!(got.len(), 1);
         assert_eq!(
             (got[0].key.as_str(), got[0].category.as_str()),
             ("TI-1", "done")
         );
+        assert_eq!(got[0].epic, None);
+    }
+
+    #[test]
+    fn epic_of_a_story_a_subtask_and_an_epic() {
+        let parent = |key: &str, kind: &str| {
+            Some(Parent {
+                key: key.into(),
+                url: format!("u/{key}"),
+                summary: format!("{key} summary"),
+                kind: kind.into(),
+            })
+        };
+        let t = |key: &str, kind: &str, p| Ticket {
+            key: key.into(),
+            kind: kind.into(),
+            url: format!("u/{key}"),
+            summary: format!("{key} summary"),
+            category: "indeterminate".into(),
+            parent: p,
+            ..Default::default()
+        };
+        let story = t("S-1", "Story", parent("E-1", "Epic"));
+        let sub = t("S-2", "Sub-task", parent("S-1", "Story"));
+        let epic = Ticket {
+            children: Some((3, 8)),
+            ..t("E-1", "Epic", None)
+        };
+        let mut cache = HashMap::new();
+        // Not fetched yet: the parent's fields, no status or progress; a sub-task needs its story.
+        let e = epic_of(&story, &cache).unwrap();
+        assert_eq!(
+            (
+                e.key.as_str(),
+                e.summary.as_str(),
+                e.category.as_str(),
+                e.total
+            ),
+            ("E-1", "E-1 summary", "", 0)
+        );
+        assert_eq!(epic_of(&sub, &cache), None);
+        assert_eq!(parent_to_climb(&sub), Some("S-1"));
+        assert_eq!(parent_to_climb(&story), None);
+
+        cache.insert("S-1".into(), story.clone());
+        cache.insert("E-1".into(), epic.clone());
+        let e = epic_of(&sub, &cache).unwrap();
+        assert_eq!(
+            (e.key.as_str(), e.category.as_str(), e.done, e.total),
+            ("E-1", "indeterminate", 3, 8)
+        );
+        assert_eq!(epic_of(&epic, &cache).unwrap().key, "E-1");
+        assert_eq!(epic_of(&t("B-1", "Bug", None), &cache), None);
+    }
+
+    #[test]
+    fn counts_done_children() {
+        let page = json!({ "issues": [
+            { "fields": { "status": { "statusCategory": { "key": "done" } } } },
+            { "fields": { "status": { "statusCategory": { "key": "new" } } } },
+            {}
+        ] });
+        assert_eq!(count_done(&page), (1, 3));
+        assert_eq!(count_done(&json!({})), (0, 0));
     }
 
     #[test]

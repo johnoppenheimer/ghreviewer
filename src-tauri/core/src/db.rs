@@ -212,12 +212,16 @@ impl Db {
         Ok(tickets)
     }
 
-    /// Status category of every cached ticket, by key.
-    pub fn ticket_categories(&self) -> Result<HashMap<String, String>> {
+    /// Every cached ticket, by key.
+    pub fn all_tickets(&self) -> Result<HashMap<String, Ticket>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT key, json_extract(json, '$.category') FROM jira")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut stmt = conn.prepare("SELECT key, json FROM jira")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|r| {
+            let (key, json) = r?;
+            Ok((key, serde_json::from_str(&json)?))
+        })
+        .collect()
     }
 
     /// Latest run of each prompt on a PR. Kept after the PR leaves the inbox.
@@ -586,8 +590,9 @@ mod tests {
         );
         // A-1 failed to refresh this time: its cached copy stays. B-2 left the inbox.
         db.put_tickets(&[], &keys[1..]).unwrap();
-        let cats = db.ticket_categories().unwrap();
-        assert_eq!(cats, HashMap::from([("A-1".into(), "new".into())]));
+        let all = db.all_tickets().unwrap();
+        assert_eq!(all.keys().collect::<Vec<_>>(), ["A-1"]);
+        assert_eq!(all["A-1"].category, "new");
     }
 
     #[test]

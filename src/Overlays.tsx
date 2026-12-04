@@ -255,6 +255,7 @@ export function Settings({ config, onClose }: { config: Config; onClose: () => v
           prefixes: lines(prefixes),
           token: jira.token.trim(),
           token_env: jira.token_env.trim(),
+          epics: jira.epics,
         },
       });
       onClose();
@@ -381,6 +382,15 @@ export function Settings({ config, onClose }: { config: Config; onClose: () => v
             value={jira.token_env}
             placeholder="JIRA_API_TOKEN, exported by your shell"
             onChange={(e) => setJira({ ...jira, token_env: e.target.value })}
+          />
+
+          <span className="dim">epic blocks</span>
+          <input
+            type="checkbox"
+            style={{ justifySelf: "start" }}
+            title="Group the inbox into a block per Jira epic, with its status and progress"
+            checked={jira.epics}
+            onChange={(e) => setJira({ ...jira, epics: e.target.checked })}
           />
         </div>
         {error && <div className="error">{error}</div>}

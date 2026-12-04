@@ -224,12 +224,70 @@ async fn sync_jira(st: &Arc<AppState>) -> anyhow::Result<()> {
         .collect();
     keys.sort();
     keys.dedup();
+    let (mut found, mut gone, mut error) = fetch_tickets(st, &cfg, &keys, false).await;
+    // Epic blocks: a sub-task's story, then every epic with its progress.
+    if cfg.epics && error.is_none() {
+        let mut more: Vec<String> = found
+            .iter()
+            .filter_map(|t| jira::parent_to_climb(t).map(str::to_string))
+            .filter(|k| !keys.contains(k))
+            .collect();
+        more.sort();
+        more.dedup();
+        let (f, g, e) = fetch_tickets(st, &cfg, &more, false).await;
+        (error, keys) = (e, [keys, more].concat());
+        found.extend(f);
+        gone.extend(g);
+    }
+    if cfg.epics && error.is_none() {
+        let cache: HashMap<String, jira::Ticket> =
+            found.iter().map(|t| (t.key.clone(), t.clone())).collect();
+        let mut epics: Vec<String> = found
+            .iter()
+            .filter_map(|t| Some(jira::epic_of(t, &cache)?.key))
+            .collect();
+        epics.sort();
+        epics.dedup();
+        // Fetched after the others, so an epic named in a title is saved with its progress.
+        let (f, g, e) = fetch_tickets(st, &cfg, &epics, true).await;
+        error = e;
+        keys.extend(
+            epics
+                .into_iter()
+                .filter(|k| !keys.contains(k))
+                .collect::<Vec<_>>(),
+        );
+        found.extend(f);
+        gone.extend(g);
+    }
+    keys.retain(|k| !gone.contains(k));
+    st.db.put_tickets(&found, &keys)?;
+    error.map_or(Ok(()), Err)
+}
+
+/// Fetches `keys` 4 at a time, with their children's progress if `children` (epics). Returns the
+/// tickets found, the keys Jira doesn't know, and the first error, which stops the fetching.
+async fn fetch_tickets(
+    st: &Arc<AppState>,
+    cfg: &config::Jira,
+    keys: &[String],
+    children: bool,
+) -> (Vec<jira::Ticket>, Vec<String>, Option<anyhow::Error>) {
     let (mut found, mut gone, mut error) = (Vec::new(), Vec::new(), None);
     for chunk in keys.chunks(4) {
         let mut set = tokio::task::JoinSet::new();
         for key in chunk {
             let (st, cfg, key) = (st.clone(), cfg.clone(), key.clone());
-            set.spawn(async move { (st.jira.ticket(&cfg, &key).await, key) });
+            set.spawn(async move {
+                let res = match st.jira.ticket(&cfg, &key).await {
+                    Ok(Some(mut t)) if children => st.jira.children(&cfg, &key).await.map(|c| {
+                        t.children = Some(c);
+                        Some(t)
+                    }),
+                    res => res,
+                };
+                (res, key)
+            });
         }
         for (res, key) in set.join_all().await {
             match res {
@@ -243,9 +301,7 @@ async fn sync_jira(st: &Arc<AppState>) -> anyhow::Result<()> {
             break;
         }
     }
-    keys.retain(|k| !gone.contains(k));
-    st.db.put_tickets(&found, &keys)?;
-    error.map_or(Ok(()), Err)
+    (found, gone, error)
 }
 
 async fn refresh_detail(st: &AppState, id: &str) -> anyhow::Result<Value> {
@@ -398,14 +454,17 @@ pub fn list_repos(st: &AppState) -> anyhow::Result<Vec<Repo>> {
 pub fn list_inbox(st: &AppState) -> anyhow::Result<Vec<PrSummary>> {
     let (filters, prefixes) = {
         let cfg = st.cfg.read().unwrap();
-        let jira = cfg.jira.enabled().then(|| cfg.jira.prefixes.clone());
+        let jira = cfg
+            .jira
+            .enabled()
+            .then(|| (cfg.jira.prefixes.clone(), cfg.jira.epics));
         (cfg.filters.clone(), jira)
     };
     let mut prs = st.db.inbox(&filters)?;
-    if let Some(prefixes) = prefixes {
-        let categories = st.db.ticket_categories()?;
+    if let Some((prefixes, epics)) = prefixes {
+        let tickets = st.db.all_tickets()?;
         for pr in &mut prs {
-            pr.jira = jira::refs(&pr.title, &prefixes, &categories);
+            pr.jira = jira::refs(&pr.title, &prefixes, &tickets, epics);
         }
     }
     Ok(prs)

@@ -1,6 +1,7 @@
 //! Inbox logic for the TUI, ported from `src/model.ts`: keep the two in step, with the same tests.
 
 use crate::agent::Finding;
+use crate::jira::Epic;
 use crate::sync::{Next, PrSummary};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -301,6 +302,112 @@ pub fn stack_leads(all: &[PrSummary], rows: &[PrRow]) -> Vec<Option<usize>> {
     leads
 }
 
+/// What the inbox lists: rows, and the lines between them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// `i` indexes the layout's rows; `lead`: the PR its stack ranks here for, when another one.
+    Row {
+        i: usize,
+        lead: Option<usize>,
+        later: bool,
+    },
+    /// The "can wait" line; `nothing`: nothing above it needs you.
+    Wait { count: usize, nothing: bool },
+    /// A block's header: its epic, `None` for the PRs with no epic.
+    Epic { epic: Option<Epic>, count: usize },
+}
+
+/// The stacked `rows` as the inbox lists them. With epics, a block per epic in the order of its
+/// first stack (its most urgent, in the smart inbox), then the PRs with no epic. A stack goes in
+/// every epic of its lead. The smart inbox's "can wait" line goes between epic blocks, and again
+/// within the no-epic PRs. Rows can repeat, so the layout has its own.
+pub fn layout(all: &[PrSummary], rows: Vec<PrRow>, smart: bool) -> (Vec<PrRow>, Vec<Item>) {
+    let leads = stack_leads(all, &rows);
+    let mut stacks: Vec<(usize, Vec<PrRow>)> = Vec::new();
+    for (i, r) in rows.into_iter().enumerate() {
+        if r.graph.as_ref().is_none_or(|g| g.depth == 0) {
+            stacks.push((leads[i].unwrap_or(r.pr), Vec::new()));
+        }
+        stacks.last_mut().unwrap().1.push(r);
+    }
+    let mut groups: Vec<(Option<Epic>, Vec<usize>)> = Vec::new();
+    let mut loose = Vec::new();
+    for (s, (lead, _)) in stacks.iter().enumerate() {
+        let mut epics: Vec<&Epic> = Vec::new();
+        for e in all[*lead].jira.iter().filter_map(|t| t.epic.as_ref()) {
+            if !epics.iter().any(|x| x.key == e.key) {
+                epics.push(e);
+            }
+        }
+        if epics.is_empty() {
+            loose.push(s);
+        }
+        for e in epics {
+            match groups
+                .iter_mut()
+                .find(|g| g.0.as_ref().is_some_and(|g| g.key == e.key))
+            {
+                Some(g) => g.1.push(s),
+                None => groups.push((Some(e.clone()), vec![s])),
+            }
+        }
+    }
+    let heads = !groups.is_empty();
+    groups.push((None, loose));
+
+    let later = |s: usize| smart && can_wait(&all[stacks[s].0]);
+    let shown = |ss: &[usize]| -> usize {
+        ss.iter()
+            .map(|&s| stacks[s].1.iter().filter(|r| !r.dim).count())
+            .sum()
+    };
+    let mut nothing = !stacks.iter().enumerate().any(|(s, _)| !later(s));
+    let (mut out, mut items) = (Vec::new(), Vec::new());
+    let mut wait = |items: &mut Vec<Item>, count| {
+        items.push(Item::Wait { count, nothing });
+        nothing = false;
+    };
+    let mut epic_waited = false;
+    for (g, (epic, ss)) in groups.iter().enumerate() {
+        if ss.is_empty() {
+            continue;
+        }
+        // Blocks come ranked by their first stack: once one can wait, all the next ones can.
+        if epic.is_some() && !epic_waited && later(ss[0]) {
+            let rest: Vec<usize> = groups[g..]
+                .iter()
+                .filter(|g| g.0.is_some())
+                .flat_map(|g| g.1.clone())
+                .collect();
+            wait(&mut items, shown(&rest));
+            epic_waited = true;
+        }
+        if heads {
+            items.push(Item::Epic {
+                epic: epic.clone(),
+                count: shown(ss),
+            });
+        }
+        let mut waited = epic.is_some();
+        for (k, &s) in ss.iter().enumerate() {
+            if !waited && later(s) {
+                wait(&mut items, shown(&ss[k..]));
+                waited = true;
+            }
+            let lead = stacks[s].0;
+            for (j, r) in stacks[s].1.iter().enumerate() {
+                items.push(Item::Row {
+                    i: out.len(),
+                    lead: (smart && j == 0 && lead != r.pr).then_some(lead),
+                    later: later(s),
+                });
+                out.push(r.clone());
+            }
+        }
+    }
+    (out, items)
+}
+
 /// Whether `viewer` can approve the PR detail: open, someone else's, and its head not approved by
 /// them yet. Uses their latest opinionated review: replying to a thread after approving makes a
 /// newer "commented" review that doesn't undo the approval.
@@ -540,6 +647,100 @@ mod tests {
             snoozed_until: None,
             head_oid: None,
         }
+    }
+
+    #[test]
+    fn layout_groups_stacks_by_epic_with_the_can_wait_line_between_blocks() {
+        let with = |n: u64, next, epics: &[&str]| {
+            let mut p = pr("o/r", Some(next));
+            p.number = n;
+            p.id = n.to_string();
+            p.jira = epics
+                .iter()
+                .map(|e| crate::jira::TicketRef {
+                    key: format!("T-{n}"),
+                    category: "new".into(),
+                    epic: Some(Epic {
+                        key: e.to_string(),
+                        ..Default::default()
+                    }),
+                })
+                .collect();
+            p
+        };
+        // Ranked as the smart inbox does; #1 names tickets in two epics.
+        let prs = [
+            with(1, Next::Back, &["E1", "E2"]),
+            with(2, Next::New, &[]),
+            with(3, Next::Ready, &["E2"]),
+            with(4, Next::Waiting, &["E3"]),
+            with(5, Next::Waiting, &[]),
+        ];
+        let show = |(rows, items): (Vec<PrRow>, Vec<Item>)| -> Vec<String> {
+            items
+                .iter()
+                .map(|it| match it {
+                    Item::Row { i, later, .. } => {
+                        format!(
+                            "#{}{}",
+                            prs[rows[*i].pr].number,
+                            if *later { "~" } else { "" }
+                        )
+                    }
+                    Item::Wait { count, nothing } => format!("wait {count} {nothing}"),
+                    Item::Epic { epic, count } => {
+                        format!("{} {count}", epic.as_ref().map_or("-", |e| &e.key))
+                    }
+                })
+                .collect()
+        };
+        let rows = || stack_rows(&prs, |_| true);
+        assert_eq!(
+            show(layout(&prs, rows(), true)),
+            [
+                "E1 1",
+                "#1",
+                "E2 2",
+                "#1",
+                "#3",
+                "wait 1 false",
+                "E3 1",
+                "#4~",
+                "- 2",
+                "#2",
+                "wait 1 false",
+                "#5~"
+            ]
+        );
+        // No epics: the plain smart inbox, and nothing needs you when all can wait.
+        let plain: Vec<PrSummary> = prs
+            .iter()
+            .map(|p| PrSummary {
+                jira: vec![],
+                ..p.clone()
+            })
+            .collect();
+        let (_, items) = layout(&plain, stack_rows(&plain, |_| true), true);
+        assert!(!items.iter().any(|i| matches!(i, Item::Epic { .. })));
+        assert_eq!(
+            items[3],
+            Item::Wait {
+                count: 2,
+                nothing: false
+            }
+        );
+        let calm = [with(4, Next::Waiting, &[])];
+        let (_, items) = layout(&calm, stack_rows(&calm, |_| true), true);
+        assert_eq!(
+            items[0],
+            Item::Wait {
+                count: 1,
+                nothing: true
+            }
+        );
+        // Not smart: no line.
+        let (_, items) = layout(&prs, rows(), false);
+        assert!(!items.iter().any(|i| matches!(i, Item::Wait { .. })));
     }
 
     #[test]

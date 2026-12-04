@@ -11,15 +11,15 @@ use ghreviewer_core::{
     config::Prompt,
     err,
     inbox::{
-        BotReview, PrRow, Side, SideItem, SidebarOpts, bot_reviews, by_next, can_approve, can_wait,
-        in_scope, matches_filter, parse_ms, picked_by_default, rel_time, sidebar_items,
-        stack_leads, stack_rows,
+        BotReview, Item, PrRow, Side, SideItem, SidebarOpts, bot_reviews, by_next, can_approve,
+        in_scope, layout, matches_filter, parse_ms, picked_by_default, rel_time, sidebar_items,
+        stack_rows,
     },
     jira::Ticket,
     local::Worktree,
     sync::PrSummary,
 };
-use pr::{ACCENT, DIM, FAIL, OK, SEL, WARN, check_glyph, review_label};
+use pr::{ACCENT, DIM, FAIL, OK, SEL, WARN, check_glyph, jira_color, review_label};
 use ratatui::{
     Frame,
     crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -133,9 +133,8 @@ struct App {
     /// Newest first, or ranked by `by_next` in the smart inbox.
     inbox: Vec<PrSummary>,
     rows: Vec<PrRow>,
-    leads: Vec<Option<usize>>,
-    /// Row where "can wait" starts (smart inbox).
-    wait_at: Option<usize>,
+    /// The rows with the epic headers and "can wait" line between them (`layout`).
+    items: Vec<Item>,
     sel: usize,
     /// The PR you moved to: kept across syncs, and marked read.
     picked: Option<String>,
@@ -228,6 +227,48 @@ fn fit(s: &str, n: usize) -> String {
 }
 
 /// `left` then `right` against the far edge of `width`; `left` gets cut when they don't fit.
+/// An epic block's header, like the desktop's: key, summary, progress bar, PR count.
+fn epic_head(
+    epic: Option<&ghreviewer_core::jira::Epic>,
+    count: usize,
+    width: usize,
+) -> Line<'static> {
+    let Some(e) = epic else {
+        return spread(
+            vec![Span::styled("── no epic", DIM)],
+            vec![Span::styled(count.to_string(), DIM)],
+            width,
+        );
+    };
+    let left = vec![
+        Span::styled("── ", DIM),
+        Span::styled(
+            e.key.clone(),
+            Style::new()
+                .fg(jira_color(&e.category))
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!(" {}", e.summary)),
+    ];
+    let mut right = vec![];
+    if e.total > 0 {
+        let (full, empty) = progress_cells(e.done, e.total);
+        right.push(Span::styled(full, jira_color(&e.category)));
+        right.push(Span::styled(
+            format!("{empty} {}/{} · ", e.done, e.total),
+            DIM,
+        ));
+    }
+    right.push(Span::styled(count.to_string(), DIM));
+    spread(left, right, width)
+}
+
+/// An 8-cell progress bar, as its filled and empty parts.
+fn progress_cells(done: u32, total: u32) -> (String, String) {
+    let n = (done as f64 / total as f64 * 8.0).round() as usize;
+    ("▰".repeat(n.min(8)), "▱".repeat(8 - n.min(8)))
+}
+
 fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
     let right_w: usize = right.iter().map(Span::width).sum();
     let mut room = width.saturating_sub(right_w + 1);
@@ -452,18 +493,10 @@ impl App {
             self.side_key = "all".into();
         }
         let (filter, scope) = (&self.filter, &self.side_key);
-        self.rows = stack_rows(&self.inbox, |p| {
+        let rows = stack_rows(&self.inbox, |p| {
             in_rule(p) && in_scope(p, scope) && matches_filter(p, filter)
         });
-        self.leads = if self.smart {
-            stack_leads(&self.inbox, &self.rows)
-        } else {
-            Vec::new()
-        };
-        self.wait_at = self
-            .leads
-            .iter()
-            .position(|l| l.is_some_and(|i| can_wait(&self.inbox[i])));
+        (self.rows, self.items) = layout(&self.inbox, rows, self.smart);
         let picked = self.picked.as_ref();
         let at = picked.and_then(|id| self.rows.iter().position(|r| &self.inbox[r.pr].id == id));
         self.sel = at.unwrap_or(0).min(self.rows.len().saturating_sub(1));
@@ -1288,26 +1321,30 @@ impl App {
             .map(|r| self.run_item(r, width, now))
             .collect();
         let mut at = self.run_sel;
-        for (i, row) in self.rows.iter().enumerate() {
-            if Some(i) == self.wait_at {
-                let waiting = self.rows[i..].iter().filter(|r| !r.dim).count();
-                let lead = if i == 0 { "nothing needs you · " } else { "" };
-                items.push(ListItem::new(Line::styled(
-                    format!("── {lead}can wait · {waiting}"),
-                    DIM,
-                )));
+        for item in &self.items {
+            match item {
+                Item::Wait { count, nothing } => {
+                    let lead = if *nothing {
+                        "nothing needs you · "
+                    } else {
+                        ""
+                    };
+                    items.push(ListItem::new(Line::styled(
+                        format!("── {lead}can wait · {count}"),
+                        DIM,
+                    )));
+                }
+                Item::Epic { epic, count } => {
+                    items.push(ListItem::new(epic_head(epic.as_ref(), *count, width)))
+                }
+                &Item::Row { i, lead, later } => {
+                    if i == self.sel && self.run_sel.is_none() {
+                        at = Some(items.len());
+                    }
+                    let lead = lead.map(|l| &self.inbox[l]);
+                    items.push(self.inbox_item(&self.rows[i], later, lead, width, now));
+                }
             }
-            if i == self.sel && self.run_sel.is_none() {
-                at = Some(items.len());
-            }
-            let later = self.wait_at.is_some_and(|w| i >= w);
-            let lead = self
-                .leads
-                .get(i)
-                .copied()
-                .flatten()
-                .filter(|&l| l != row.pr);
-            items.push(self.inbox_item(row, later, lead.map(|l| &self.inbox[l]), width, now));
         }
         if self.rows.is_empty() {
             let empty = if self.filter.is_empty() {
@@ -1787,8 +1824,7 @@ fn main() -> anyhow::Result<()> {
         mode: Mode::Normal,
         inbox: Vec::new(),
         rows: Vec::new(),
-        leads: Vec::new(),
-        wait_at: None,
+        items: Vec::new(),
         sel: 0,
         picked: None,
         pr_focus: false,

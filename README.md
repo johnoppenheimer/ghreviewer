@@ -258,7 +258,10 @@ prefixes = ["TI"] # your project keys
 # The API token, either:
 token_env = "JIRA_API_TOKEN" # a variable your shell exports (e.g. in ~/.zshrc)
 # token = "..."
+epics = true # optional: a block per epic in the inbox
 ```
+
+With `epics = true`, the inbox groups PRs by the epic of their tickets (a sub-task's through its story). Each block's header has the epic's key in its status color, its summary, a progress bar of its issues done, and its PR count. Blocks come in the order of their most urgent PR. In the smart inbox, the "can wait" line falls between blocks. A PR whose tickets are in two epics shows in both (`j` / `k` visit it once), and PRs with no epic come last, under `no epic`. It costs one more Jira call per epic at each sync.
 
 Create the token at <https://id.atlassian.com/manage-profile/security/api-tokens>. `:settings` edits all of these.
 

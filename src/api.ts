@@ -42,7 +42,16 @@ export type Next =
   | "done";
 
 /** `category` is Jira's status category: `new`, `indeterminate` (in progress) or `done`. */
-export type TicketRef = { key: string; category: string };
+export type TicketRef = { key: string; category: string; epic?: Epic | null };
+/** The epic a ticket belongs to (`Epic` in jira.rs): `category` empty and `total` 0 until fetched. */
+export type Epic = {
+  key: string;
+  url: string;
+  summary: string;
+  category: string;
+  done: number;
+  total: number;
+};
 /** A Jira issue (src-tauri/core/src/jira.rs). The HTML is Jira's own rendering: sanitize it. */
 export type Ticket = TicketRef & {
   url: string;
@@ -88,7 +97,15 @@ export type Config = {
   /** The agent picked findings go to; its runs are those of a prompt named "fix". */
   fix: Omit<Prompt, "name"> | null;
   /** `token` is never read back: set it to replace the one in the file. */
-  jira: { url: string; email: string; prefixes: string[]; token_env: string; token?: string };
+  jira: {
+    url: string;
+    email: string;
+    prefixes: string[];
+    token_env: string;
+    token?: string;
+    /** Groups the inbox into a block per epic. */
+    epics: boolean;
+  };
   rules: Rule[];
   filters: Filters;
   repos: { pinned: string[]; hidden: string[] };
