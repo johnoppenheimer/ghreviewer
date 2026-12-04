@@ -121,7 +121,7 @@ Each `[[prompts]]` entry in the config adds a tab to the PR pane. `r` runs the p
 
 - **Files.** HTML, SVG and image files the agent saves in `{out}`, or mentions in its answer, show in the tab. In a window 1920px or wider, they sit right of the answer, one tab per file (`{` / `}`).
 - **Results** are kept across restarts until you re-run. A run made on an older commit than the PR's current head is marked `*`.
-- **Continuing.** `c` opens the agent's session in your `terminal` so you can carry on the conversation.
+- **Continuing.** `c` opens the agent's session in your `terminal` so you can carry on the conversation. With Claude, the tab follows that session: each prompt you type there runs in the tab like a new run, and its answer replaces the last one. The tab stops following after an hour with no new messages, when you re-run the prompt, or when you quit the app.
 - **Quitting.** Runs stop if you quit the app. You can still continue them with `c`.
 
 #### Posting a review

@@ -810,8 +810,9 @@ pub fn cancel_run(st: &AppState, pr_id: &str, prompt: &str) -> anyhow::Result<()
     Ok(())
 }
 
-/// Reopens a run's agent session interactively with the `terminal` command.
-pub async fn continue_run(st: &AppState, pr_id: &str, prompt: &str) -> anyhow::Result<()> {
+/// Reopens a run's agent session interactively with the `terminal` command. A Claude
+/// session is then followed, so what goes on in the terminal shows in the run.
+pub async fn continue_run(st: &Arc<AppState>, pr_id: &str, prompt: &str) -> anyhow::Result<()> {
     let run = st.db.run(pr_id, prompt)?;
     let run = run.context("this prompt hasn't run on this PR")?;
     let command = agent::resume_command(&run).context("no agent session to continue yet")?;
@@ -823,7 +824,57 @@ pub async fn continue_run(st: &AppState, pr_id: &str, prompt: &str) -> anyhow::R
         ("name", name),
     ];
     let terminal = st.cfg.read().unwrap().terminal.clone();
-    local::open_with(&terminal, &vars).await
+    local::open_with(&terminal, &vars).await?;
+    if run.harness == config::Harness::Claude {
+        follow_run(st, pr_id, prompt, run.session_id.unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// How long a session continued in a terminal is followed after its last message.
+const FOLLOW_IDLE: Duration = Duration::from_secs(60 * 60);
+
+/// Follows the run's session in its Claude transcript in the background, as a run of the
+/// prompt: re-running or cancelling the prompt stops it.
+fn follow_run(st: &Arc<AppState>, pr_id: &str, prompt: &str, session_id: String) {
+    let key = (pr_id.to_string(), prompt.to_string());
+    let mut running = st.runs.lock().unwrap();
+    if running.contains_key(&key) {
+        return; // still running headless, or already followed
+    }
+    let token = st.run_seq.fetch_add(1, Ordering::Relaxed);
+    let task = {
+        let (st, key) = (st.clone(), key.clone());
+        st.rt.clone().spawn(async move {
+            // Loaded fresh for each line: the app may have changed it meanwhile (seen, posted).
+            let load = || st.db.run(&key.0, &key.1).ok().flatten();
+            let res = agent::follow(&session_id, FOLLOW_IDLE, |line| {
+                if let Some(mut run) = load()
+                    && run.follow_line(line, now_ms())
+                {
+                    save_run(&st, token, &run, false);
+                }
+            })
+            .await;
+            let Some(mut run) = load() else {
+                let mut running = st.runs.lock().unwrap();
+                if is_current(&running, &key, token) {
+                    running.remove(&key);
+                }
+                return;
+            };
+            if let Err(e) = res {
+                run.activity
+                    .push(format!("not following the terminal: {e}"));
+            } else if run.status == RunStatus::Running {
+                // Quiet for so long the turn won't end: closed terminal, interrupted.
+                run.status = RunStatus::Interrupted;
+                run.finished_at = Some(now_ms());
+            }
+            save_run(&st, token, &run, true);
+        })
+    };
+    running.insert(key, (token, task));
 }
 
 /// Posts the picked findings of a run's review to GitHub as one review.

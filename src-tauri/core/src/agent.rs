@@ -6,8 +6,10 @@ use crate::local::{expand, login_command, shell_quote};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::io::{BufRead, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -49,8 +51,8 @@ pub struct Run {
     pub files: Vec<String>,
     /// Findings the agent returned in a ```ghreviewer block, to pick and post from the app.
     pub review: Option<Review>,
-    /// Message the current `output` comes from.
-    #[serde(skip)]
+    /// Message the current `output` comes from. Saved, so a run followed in the terminal
+    /// keeps adding to the same answer after a reload.
     pub message: String,
 }
 
@@ -355,6 +357,100 @@ impl Run {
     }
 }
 
+impl Run {
+    /// Applies one line of a Claude transcript (`follow`): a prompt typed in the terminal
+    /// starts a new turn, an `end_turn` answer finishes it. Returns whether the run changed.
+    pub fn follow_line(&mut self, line: &str, now: u64) -> bool {
+        let Ok(ev) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        if ev["isSidechain"] == true || ev["isMeta"] == true {
+            return false;
+        }
+        match ev["type"].as_str() {
+            Some("user") => {
+                let content = &ev["message"]["content"];
+                let typed = match content.as_array() {
+                    Some(blocks) => blocks.iter().find_map(|b| b["text"].as_str()),
+                    None => content.as_str(),
+                };
+                // Tool results have no text; `<command-…>` lines are slash commands.
+                let Some(typed) = typed.filter(|t| !t.trim().is_empty() && !t.starts_with('<'))
+                else {
+                    return false;
+                };
+                self.tool(format!("you: {}", typed.lines().next().unwrap_or("")));
+                self.status = RunStatus::Running;
+                self.started_at = now;
+                self.finished_at = None;
+                self.error = None;
+                self.output.clear();
+                self.message.clear();
+                true
+            }
+            Some("assistant") => {
+                let changed = self.apply(line);
+                if ev["message"]["stop_reason"] != "end_turn" {
+                    return changed;
+                }
+                self.status = RunStatus::Done;
+                self.finished_at = Some(now);
+                self.seen = false;
+                self.take_review();
+                if let Some(cwd) = self.path.clone() {
+                    for f in mentioned_files(&self.output, Path::new(&cwd)) {
+                        if !self.files.contains(&f) {
+                            self.files.push(f);
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Claude Code's transcript of a session, which it appends each message to as it happens.
+fn transcript(session_id: &str) -> Option<PathBuf> {
+    // shortcut: ignores CLAUDE_CONFIG_DIR, read it if someone moves their ~/.claude.
+    let projects = std::fs::read_dir(expand("~/.claude/projects")).ok()?;
+    let name = format!("{session_id}.jsonl");
+    projects
+        .flatten()
+        .map(|d| d.path().join(&name))
+        .find(|p| p.is_file())
+}
+
+/// Calls `on_line` with each line Claude adds to the session's transcript from now on, as
+/// the session goes on in a terminal. Returns once nothing was added for `idle`.
+pub async fn follow(session_id: &str, idle: Duration, on_line: impl FnMut(&str)) -> Result<()> {
+    let path = transcript(session_id).context("no Claude transcript for this session")?;
+    tail(&path, idle, on_line).await
+}
+
+async fn tail(path: &Path, idle: Duration, mut on_line: impl FnMut(&str)) -> Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::End(0))?;
+    let mut reader = std::io::BufReader::new(file);
+    let (mut line, mut quiet) = (String::new(), Duration::ZERO);
+    let tick = Duration::from_secs(1);
+    loop {
+        // read_line appends, so a line Claude is still writing waits for its newline.
+        if reader.read_line(&mut line)? > 0 && line.ends_with('\n') {
+            on_line(&line);
+            line.clear();
+            quiet = Duration::ZERO;
+            continue;
+        }
+        if quiet >= idle {
+            return Ok(());
+        }
+        tokio::time::sleep(tick).await;
+        quiet += tick;
+    }
+}
+
 /// Runs `prompt` with the harness in `cwd`, calling `on_update` whenever the run changes.
 /// Sets `output`, `session_id`, `activity`, `error` and `files`; the caller sets the status.
 #[allow(clippy::too_many_arguments)]
@@ -545,6 +641,58 @@ mod tests {
         assert_eq!(run.output, "Final");
         run.apply(r#"{"type":"result","is_error":true,"result":"over quota"}"#);
         assert_eq!(run.error.as_deref(), Some("over quota"));
+    }
+
+    #[test]
+    fn follows_a_transcript() {
+        let mut run = Run {
+            harness: Harness::Claude,
+            status: RunStatus::Done,
+            output: "first answer".into(),
+            seen: true,
+            ..Default::default()
+        };
+        let lines = [
+            r#"{"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"and the tests?\nplease"}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"id":"s","stop_reason":"end_turn","content":[{"type":"text","text":"sub"}]}}"#,
+            r#"{"type":"assistant","message":{"id":"m2","stop_reason":"end_turn","content":[{"type":"text","text":"They pass."}]}}"#,
+        ];
+        let changed: Vec<bool> = lines.iter().map(|l| run.follow_line(l, 7)).collect();
+        assert_eq!(changed, [false, false, true, true, false, false, true]);
+        assert_eq!(run.activity, ["you: and the tests?", "Bash cargo test"]);
+        assert_eq!(run.output, "They pass.");
+        assert_eq!(
+            (run.status, run.finished_at, run.seen),
+            (RunStatus::Done, Some(7), false)
+        );
+    }
+
+    #[tokio::test]
+    async fn tails_whole_new_lines() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("ghreviewer-tail-{}", std::process::id()));
+        std::fs::write(&path, "old\n").unwrap();
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                for part in ["a\n", "par", "tial\n"] {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    f.write_all(part.as_bytes()).unwrap();
+                }
+            })
+        };
+        let mut seen = Vec::new();
+        tail(&path, Duration::from_secs(3), |l| seen.push(l.to_string()))
+            .await
+            .unwrap();
+        writer.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(seen, ["a\n", "partial\n"]);
     }
 
     #[test]
